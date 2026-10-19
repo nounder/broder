@@ -103,3 +103,14 @@ void broder_evaluate(void *web, void *script, void *context, void (*done)(void *
         done(context, (__bridge void *)result, (__bridge void *)error);
     }];
 }
+
+// Engine's JavaScript boundary is UTF-8 JSON, independent of Objective-C types.
+void broder_evaluate_json(void *web, void *script, void *context,
+                         void (*done)(void *, const unsigned char *, size_t)) {
+    [(__bridge WKWebView *)web evaluateJavaScript:(__bridge NSString *)script completionHandler:^(id result, NSError *error) {
+        if (error) { done(context, NULL, 0); return; }
+        NSData *json = [NSJSONSerialization dataWithJSONObject:result ?: NSNull.null
+                                                     options:NSJSONWritingFragmentsAllowed error:&error];
+        done(context, error ? NULL : json.bytes, json.length);
+    }];
+}

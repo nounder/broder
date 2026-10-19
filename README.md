@@ -1,12 +1,14 @@
 # Broder
 
 A macOS browser written in Zig, using AppKit for native UI, WebKit for web
-content, and SQLite for profile storage and history filtering. Small
+content by default, and SQLite for profile storage and history filtering. An
+[optional Ladybird engine](integrations/ladybird/README.md) uses the same native
+tabs through a [Zig engine interface](src/engine/README.md). Small
 Objective-C bridges handle blocks and native event ownership. The build does
 not use Swift, SwiftUI, a shell bundling script, or image conversion tools.
 
 Requires macOS 15 or newer, Apple's Command Line Tools, and **Zig 0.17.0**.
-Python 3 is used only by development tests. This toolchain names optimization
+Python 3 is used by development tests and the optional Ladybird build. This toolchain names optimization
 modes `debug`, `safe`, `fast`, and `small`.
 
 ## Build and install

@@ -7,6 +7,15 @@ pub fn build(b: *std.Build) void {
     const llvm = b.option(bool, "llvm", "Use LLVM code generation (false is experimental on macOS ARM64)");
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
 
+    // Explicit opt-in: ordinary Broder builds neither fetch nor link Ladybird.
+    const ladybird = b.addSystemCommand(&.{ "python3", "integrations/ladybird/build.py", "--smoke" });
+    ladybird.setCwd(b.path("."));
+    ladybird.has_side_effects = true;
+    const ladybird_source = b.option([]const u8, "ladybird-source", "Existing checkout at integrations/ladybird/revision.txt") orelse ".build/ladybird";
+    ladybird.addArgs(&.{ "--source", ladybird_source });
+    if (b.option(u32, "ladybird-jobs", "Parallel jobs for the optional Ladybird build")) |jobs| ladybird.addArgs(&.{ "--jobs", b.fmt("{d}", .{jobs}) });
+    b.step("ladybird", "Build and smoke-test the optional native Ladybird engine").dependOn(&ladybird.step);
+
     const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, "src/main.zig") });
     app.root_module.strip = strip;
     app.use_llvm = llvm;
@@ -32,6 +41,14 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     const run_tests = b.addRunArtifact(tests);
     run_tests.setCwd(b.path("."));
+    if (b.option([]const u8, "ladybird-test-profile", "Throwaway profile for native Ladybird integration tests")) |profile| {
+        const runtime = b.pathResolve(&.{ladybird_source});
+        run_tests.has_side_effects = true; // The external runtime can change independently of Zig's cache.
+        run_tests.setEnvironmentVariable("BRODER_ENGINE", "ladybird");
+        run_tests.setEnvironmentVariable("BRODER_LADYBIRD_TEST_PROFILE", b.pathResolve(&.{profile}));
+        run_tests.setEnvironmentVariable("BRODER_LADYBIRD_LIBRARY", b.pathJoin(&.{ runtime, "Build/release/broder/libbroder_ladybird.dylib" }));
+        run_tests.setEnvironmentVariable("BRODER_LADYBIRD_EXECUTABLE", b.pathJoin(&.{ runtime, "Build/release/bin/Ladybird.app/Contents/MacOS/Ladybird" }));
+    } else run_tests.removeEnvironmentVariable("BRODER_LADYBIRD_TEST_PROFILE");
     if (b.option(bool, "update-tab-snapshots", "Update the checked-in native tab screenshot baselines") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS", "1");
         run_tests.has_side_effects = true;
@@ -97,6 +114,9 @@ fn optimizeOption(b: *std.Build) std.builtin.Optimize {
 
 fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, sdk: []const u8, source: []const u8) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path(source), .target = target, .optimize = optimize, .link_libc = true });
+    const abi = b.addTranslateC(.{ .root_source_file = b.path("integrations/ladybird/broder_ladybird.h"), .target = target, .optimize = optimize });
+    abi.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
+    m.addImport("ladybird_abi", abi.createModule());
     m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
     m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
     m.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
