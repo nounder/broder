@@ -8,6 +8,25 @@ static NSString *const BRTintLayer = @"BroderTint";
 static NSString *const BRRimLayer = @"BroderRim";
 static NSString *const BRShadowLayer = @"BroderShadow";
 
+// Resolve both colors in the panel's drawing appearance, including when
+// the window switches appearance while Find is open.
+@interface BroderFindPanel : NSView
+@end
+
+@implementation BroderFindPanel
+- (BOOL)isFlipped { return YES; }
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer {
+    self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    self.layer.borderColor = [NSColor.labelColor colorWithAlphaComponent:0.16].CGColor;
+    self.layer.borderWidth = 0.5;
+    self.layer.cornerRadius = 12;
+    self.layer.shadowOpacity = 0.16;
+    self.layer.shadowOffset = CGSizeMake(0, -2);
+    self.layer.shadowRadius = 6;
+}
+@end
+
 // Assigning windowBackgroundColor itself makes AppKit install a full-window
 // NSVisualEffectView. Resolve its solid color for the current appearance.
 NSColor *broder_appearance_window_color(void) {
@@ -171,3 +190,19 @@ void broder_appearance_frame(NSView *content, NSView *shadow, long border, doubl
     endpoints(rim, 150);
     [CATransaction commit];
 }
+
+// A tab symbol is a mask over a solid color. Resolve its tint alongside
+// the title when AppKit draws the tab or switches appearance.
+@interface BroderTabGlyph : NSView
+@property(weak) CALayer *picture;
+@property(weak) NSTextField *titleField;
+@end
+
+@implementation BroderTabGlyph
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer {
+    if (self.picture.mask) self.picture.backgroundColor = self.titleField.textColor.CGColor;
+}
+@end

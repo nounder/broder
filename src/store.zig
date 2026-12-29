@@ -5,6 +5,7 @@ const omnibox = @import("omnibox/input.zig");
 const sql = @import("database.zig");
 pub const Database = sql.Database;
 pub const Value = sql.Value;
+pub const default_trails = true;
 pub const Kind = enum {
     web,
     history,
@@ -390,7 +391,7 @@ pub const Store = struct {
     /// The most bookmarks, tabs, history and commands one search returns.
     pub const search_matches = 14;
     pub fn search(self: Store, query: []const u8) !sql.Query {
-        return self.searchWithTabMode(query, false, false);
+        return self.searchWithTabMode(query, false, default_trails);
     }
     /// The tab layout names the commands that switch it.
     pub fn searchWithTabMode(self: Store, query: []const u8, vertical: bool, trails: bool) !sql.Query {

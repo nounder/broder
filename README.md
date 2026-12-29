@@ -270,6 +270,10 @@ between the sidebar and the page to resize the sidebar, from 140 to 600 points;
 double-click the edge to restore the default 242. The width applies to every
 window and is remembered.
 
+**Trails** are on by default in vertical tabs. Tabs opened from another tab
+appear indented beneath it. Fold the parent tab to hide its descendants.
+You can turn Trails off in Settings or from the tab bar menu.
+
 **Cut unused sidebar space** in Settings, off by default, ends the sidebar
 below the last tab. The window leaves the rest of that column out, so whatever
 is behind it shows there and takes the clicks. The cut follows the tabs as they

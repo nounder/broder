@@ -79,7 +79,7 @@ pub const Contents = struct {
         o.release(ui.native.id(audio));
         const audio_icon = ui.image(audio, .{ .symbol = "speaker.wave.2.fill", .point_size = 13, .frame = o.rect(0, 0, 16, 16) });
         audio.setHidden(true);
-        const glyph = ui.native.view(n.view("BroderDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
+        const glyph = ui.native.view(n.view("BroderTabGlyph", o.rect(leading, 3, glyph_size, glyph_size)));
         n.add(ui.native.id(parent), ui.native.id(glyph));
         o.release(ui.native.id(glyph));
         o.send(ui.native.id(glyph), "setWantsLayer:", void, .{true});
@@ -117,6 +117,8 @@ pub const Contents = struct {
         o.send(o.send(ui.native.id(glyph), "layer", o.Id, .{}), "addSublayer:", void, .{ring});
         o.release(ring);
         const title = ui.label(parent, .{ .frame = o.rect(title_x, 6, 188, 18), .font_size = 13 });
+        o.send(ui.native.id(glyph), "setPicture:", void, .{picture});
+        o.send(ui.native.id(glyph), "setTitleField:", void, .{ui.native.id(title)});
         o.send(ui.native.id(title), "setWantsLayer:", void, .{true});
         const title_mask = o.new("CAGradientLayer");
         o.send(title_mask, "setAnchorPoint:", void, .{o.Point{}});
@@ -206,7 +208,7 @@ pub const Contents = struct {
             o.send(mask, "setContents:", void, .{template});
             o.send(self.picture, "setMask:", void, .{mask});
             o.release(mask);
-            o.send(self.picture, "setBackgroundColor:", void, .{o.send(o.send(ui.native.id(self.title), "textColor", o.Id, .{}), "CGColor", o.Id, .{})});
+            o.send(ui.native.id(self.glyph), "setNeedsDisplay:", void, .{true});
         }
         self.image = image;
     }
@@ -217,7 +219,7 @@ pub const Contents = struct {
         if (self.popup_icon) |icon| o.send(ui.native.id(icon), "setContentTintColor:", void, .{foreground});
         inline for (.{ self.popup_hover, self.capture_hover }) |slot| if (slot) |hover| n.background(ui.native.id(hover), n.alpha(foreground, 0.12), 5);
         o.send(self.loading_ring, "setStrokeColor:", void, .{o.send(accent, "CGColor", o.Id, .{})});
-        if (self.image == null) o.send(self.picture, "setBackgroundColor:", void, .{o.send(foreground, "CGColor", o.Id, .{})});
+        if (self.image == null) o.send(ui.native.id(self.glyph), "setNeedsDisplay:", void, .{true});
         o.send(ui.native.id(self.title), "setFont:", void, .{o.send(o.cls("NSFont"), "systemFontOfSize:weight:", o.Id, .{ @as(f64, 13), weight })});
     }
     pub fn layout(self: *Contents, width: f64) void {

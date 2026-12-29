@@ -32,7 +32,7 @@ pub const Status = struct {
     high_refresh_rate: bool,
     /// The window's own tab layout, which a private session may inherit.
     vertical_tabs: bool = false,
-    trails: bool = false,
+    trails: bool = model.default_trails,
     sidebar_cut: bool = false,
     search_engine: Engine = .duckduckgo,
     search_agent: ?agent.Provider = null,
@@ -1117,7 +1117,7 @@ test "settings switch vertical tabs and trails per profile, and trails turn on v
     status.vertical_tabs = true;
     const values = j.get(try snapshot(regular, status), "values");
     try std.testing.expect(try j.boolValue(j.get(values, "tabs.vertical")));
-    try std.testing.expect(!try j.boolValue(j.get(values, "tabs.trails")));
+    try std.testing.expect(try j.boolValue(j.get(values, "tabs.trails")));
     const on = try testApply(regular, regular, "{\"tabs.trails\":true}");
     try std.testing.expect(on.tabs and !on.display);
     try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.trails")));

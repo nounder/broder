@@ -77,7 +77,7 @@ const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
 pub extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
-extern "c" fn broder_find(Id, Id, bool, ?*anyopaque, *const fn (?*anyopaque, bool) callconv(.c) void) void;
+extern "c" fn broder_find(Id, Id, bool, *const fn (Id, Id, bool) callconv(.c) void) void;
 pub extern "c" fn broder_evaluate(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id, Id) callconv(.c) void) void;
 extern "c" fn broder_block_copy(Id) Id;
 extern "c" fn broder_block_release(Id) void;
@@ -389,7 +389,7 @@ pub const Window = struct {
     strip_tabs: Id,
     vertical_tabs: bool = false,
     /// Vertical tabs nest each tab under the one it was opened from.
-    trails: bool = false,
+    trails: bool = model.default_trails,
     trail_tree: tab_trails.Trails = .{},
     /// The pointer over the tab strip, in the tabs' coordinates; none outside it.
     strip_pointer: ?o.Point = null,
@@ -1194,8 +1194,9 @@ pub const Window = struct {
         }
         if (self.native_page != null) {
             native_ui.frame(self.native_page, page_bounds);
-            native_ui.background(self.native_page, background, 0);
-            if (self.downloads_page) |page| page.setFrame(native_ui.bounds(self.native_page));
+            if (self.downloads_page) |page| {
+                page.setFrame(native_ui.bounds(self.native_page));
+            } else native_ui.background(self.native_page, background, 0);
         }
         if (self.overlay != null) native_ui.frame(self.overlay, o.rect(0, 0, size.width, size.height));
         if (self.surface != null and self.dialog != null) {
@@ -1631,25 +1632,41 @@ pub const Window = struct {
         }
     }
     fn dismissFind(self: *Window) void {
-        if (self.find_panel != null) native_ui.remove(self.find_panel);
+        const panel = self.find_panel orelse return;
+        const editing = send(self.find_input, "currentEditor", Id, .{}) != null;
+        native_ui.remove(panel);
         self.find_panel = null;
         self.find_input = null;
         self.find_message = null;
+        if (editing) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn showFind(self: *Window) void {
         self.ensurePanelSpace();
         if (self.web() == null) return;
         self.dismissPalette();
         if (self.find_panel == null) {
-            const panel = native_ui.view("BroderView", o.rect(native_ui.bounds(self.root).size.width - 404, v(self.content).frame().origin.y + 12, 380, 44));
-            native_ui.background(panel, native_ui.color("windowBackgroundColor"), 10);
-            native_ui.border(panel, 0.12);
-            _ = ui.image(v(panel), .{ .symbol = "magnifyingglass", .frame = o.rect(12, 14, 16, 16) });
-            self.find_input = ui.native.id(self.ui_scope.textField(v(panel), .{ .placeholder = "Find on this page", .frame = o.rect(38, 10, 220, 24), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false }));
-            self.find_message = ui.native.id(ui.label(v(panel), .{ .text = "", .frame = o.rect(150, 14, 100, 18), .font_size = 11, .color = .secondary }));
-            _ = self.ui_scope.button(v(panel), .{ .title = "↑", .frame = o.rect(264, 10, 24, 24), .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.find_previous }, commandClicked) });
-            _ = self.ui_scope.button(v(panel), .{ .title = "↓", .frame = o.rect(292, 10, 24, 24), .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.find_next }, commandClicked) });
-            _ = self.ui_scope.button(v(panel), .{ .title = "×", .frame = o.rect(330, 10, 30, 24), .tag = 0, .on_click = ui.onClick(self, dismissFindCallback) });
+            const panel = native_ui.view("BroderFindPanel", o.rect(native_ui.bounds(self.root).size.width - 404, v(self.content).frame().origin.y + 12, 380, 44));
+            send(panel, "setWantsLayer:", void, .{true});
+            _ = ui.image(v(panel), .{ .symbol = "magnifyingglass", .frame = o.rect(13, 14, 16, 16) });
+            self.find_input = ui.native.id(self.ui_scope.textField(v(panel), .{
+                .placeholder = "Find on this page",
+                .frame = o.rect(35, 13, 164, 18),
+                .on_change = ui.onChange(ui.TextField, self, textChanged),
+                .on_command = ui.onCommand(self, textCommand),
+                .bordered = false,
+                .draws_background = false,
+            }));
+            self.find_message = ui.native.id(ui.label(v(panel), .{ .frame = o.rect(202, 15, 70, 16), .font_size = 11, .color = .secondary, .alignment = .right }));
+            inline for (.{
+                .{ 278, "chevron.up", "Previous match", ui.onClick(WindowAction{ .window = self, .action = Action.find_previous }, commandClicked) },
+                .{ 308, "chevron.down", "Next match", ui.onClick(WindowAction{ .window = self, .action = Action.find_next }, commandClicked) },
+                .{ 342, "xmark", "Close Find", ui.onClick(self, dismissFindCallback) },
+            }) |item| {
+                const button = self.ui_scope.button(v(panel), .{ .frame = o.rect(item[0], 7, 30, 30), .accessibility_label = item[2], .tooltip = item[2], .on_click = item[3] });
+                const image = send(o.cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", Id, .{ str(item[1]), str(item[2]) });
+                send(ui.native.id(button), "setImage:", void, .{image});
+                send(ui.native.id(button), "setImagePosition:", void, .{@as(usize, 1)});
+            }
             native_ui.add(self.root, panel);
             o.release(panel);
             self.find_panel = panel;
@@ -1661,10 +1678,13 @@ pub const Window = struct {
             self.showFind();
             return;
         }
-        const query = str(ui.native.textField(self.find_input).text());
-        if (o.text(query).len == 0) return;
+        const query = ui.native.textField(self.find_input).text();
+        if (query.len == 0) {
+            ui.native.label(self.find_message).setText("");
+            return;
+        }
         const view = self.web() orelse return;
-        broder_find(view, query, backwards, view, findDone);
+        broder_find(view, str(query), backwards, findDone);
     }
     pub fn clearNativePage(self: *Window) void {
         if (self.downloads_page) |page| {
@@ -1685,11 +1705,15 @@ pub const Window = struct {
     fn renderNative(self: *Window, kind: model.Kind) !void {
         self.clearNativePage();
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
-        native_ui.background(page, self.contentBackground(self.selected()), 0);
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
         if (kind == .downloads) {
+            // The transparent list needs an appearance-aware fill across the
+            // entire page, including the title bar inset in vertical mode.
+            const background = broder_window_background(page);
+            send(background, "setAutoresizingMask:", void, .{@as(usize, 18)});
+            broder_window_background_fill(background, if (self.mode == .private) privateColor(0.30) else native_ui.color("windowBackgroundColor"));
             const dl_page = try downloads_page.DownloadsPage.create(self);
             errdefer dl_page.destroy();
             dl_page.setFrame(native_ui.bounds(page));
@@ -2046,9 +2070,9 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
 }
 /// tabs.vertical or tabs.trails; a private session without its own choice follows the regular profile.
 fn tabSetting(db: sql.Database, key: []const u8) !bool {
-    const choice = try db.setting(key);
-    if (choice == null) if (database) |regular| if (regular.handle != db.handle) return eqText(try regular.setting(key), "1");
-    return eqText(choice, "1");
+    if (try db.setting(key)) |choice| return eqText(choice, "1");
+    if (database) |regular| if (regular.handle != db.handle) return tabSetting(regular, key);
+    return if (std.mem.eql(u8, key, "tabs.trails")) model.default_trails else false;
 }
 /// Settings wrote tabs.vertical or tabs.trails; show them in every window of that profile.
 pub fn tabSettingsChanged(db: sql.Database) !void {
@@ -3111,11 +3135,12 @@ fn bookmarkRemove(w: *Window, _: ui.Button) void {
     notifyInternal(.bookmarks, w.store.db);
     w.finishDialog(false);
 }
-fn findDone(context: ?*anyopaque, found: bool) callconv(.c) void {
-    const entry = forWeb(@ptrCast(context)) orelse return;
+fn findDone(web: Id, query: Id, found: bool) callconv(.c) void {
+    const entry = forWeb(web) orelse return;
     const w = entry.window;
-    if (w.selected() != entry.tab) return;
-    if (w.find_message != null) ui.native.label(w.find_message).setText(if (found) "" else "No matches");
+    if (w.selected() != entry.tab or w.find_input == null) return;
+    if (!eqText(query, ui.native.textField(w.find_input).text())) return;
+    ui.native.label(w.find_message).setText(if (found) "" else "No matches");
 }
 fn textChanged(w: *Window, field: ui.TextField) void {
     const id = ui.native.id(field);

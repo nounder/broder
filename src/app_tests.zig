@@ -1472,7 +1472,8 @@ fn testSiblingFavicons() !void {
     defer broder_test_private_server_stop(server);
     const w = try makeWindowWithInitial(null, null, true);
     defer closeWindow(w);
-    try w.setTrails(true);
+    try w.setVerticalTabs(true);
+    try std.testing.expect(w.trailsShown());
     const parent = w.selected().?;
     var buffer: [128]u8 = undefined;
     try load(w, parent, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/ui-check", .{port})));
@@ -1531,11 +1532,14 @@ fn testTabTrails() !void {
     // Horizontal tabs have no trails.
     try std.testing.expect(!w.vertical_tabs and !w.trailsShown());
     for (w.tabs.items) |tab| try std.testing.expectEqual(@as(usize, 0), tab.cell.?.depth);
-    // Trails live in the sidebar: the tab bar menu's Trails item turns them on and shows vertical tabs.
+    // Turn the default off, then back on through the menu to show the sidebar.
     const menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expect(trails_item != null);
+    try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
+    send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{trails_item})});
+    try std.testing.expect(!w.trails and !w.vertical_tabs);
     send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{trails_item})});
     try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
     try std.testing.expect(w.vertical_tabs and w.trailsShown());
@@ -4627,6 +4631,52 @@ fn testDownloadProgressEvents() !void {
     try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
 
+test "downloads page background follows the window appearance" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    defer closeWindow(w);
+    try w.setVerticalTabs(true);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1024, .height = 560 }});
+    const light = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    const dark = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")});
+    const previous = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer o.release(previous);
+    defer send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{previous});
+    send(w.native, "setAppearance:", void, .{light});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{dark});
+    try perform(w, .downloads);
+    try std.testing.expect(w.downloads_page != null);
+    for ([_]Id{ light, dark }, 0..) |appearance, index| {
+        send(w.native, "setAppearance:", void, .{appearance});
+        send(w.root, "displayIfNeeded", void, .{});
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshot(w, try std.fmt.bufPrint(&buffer, "{s}-{s}.png", .{ std.mem.span(path), if (index == 0) "light" else "dark" }));
+        }
+        const space = send(o.cls("NSColorSpace"), "sRGBColorSpace", Id, .{});
+        // Check the title bar inset and the body of the transparent list.
+        for ([_]f64{ 8, 200 }) |y| {
+            const area = o.rect(40, y, 8, 8);
+            const bitmap = send(w.content, "bitmapImageRepForCachingDisplayInRect:", Id, .{area});
+            send(w.content, "cacheDisplayInRect:toBitmapImageRep:", void, .{ area, bitmap });
+            const pixel = send(bitmap, "colorAtX:y:", Id, .{ @as(isize, 2), @as(isize, 2) });
+            const rgb = send(pixel, "colorUsingColorSpace:", Id, .{space});
+            const level = send(rgb, "redComponent", f64, .{});
+            try std.testing.expect(if (index == 0) level > 0.8 else level < 0.35);
+        }
+        const contents = w.selected().?.cell.?.contents;
+        // The hidden test window may not have drawn its sidebar yet.
+        send(ui.native.id(contents.glyph), "display", void, .{});
+        const tint = send(contents.picture, "backgroundColor", Id, .{}) orelse return error.MissingTabSymbolColor;
+        const ink = send(o.cls("NSColor"), "colorWithCGColor:", Id, .{tint});
+        const red = send(send(ink, "colorUsingColorSpace:", Id, .{space}), "redComponent", f64, .{});
+        try std.testing.expect(if (index == 0) red < 0.35 else red > 0.8);
+    }
+}
+
 test "rui downloads page and notice dialog work live in Broder" {
     const p = o.pool();
     defer o.release(p);
@@ -6410,12 +6460,18 @@ test "settings page switches vertical tabs and trails in every window of its pro
     const private = try makeWindowMode(null, null, true, .private, null);
     try perform(w, .settings);
     const web = w.web();
-    try testWaitScript(web, "document.getElementById('settings')?.hidden === false && document.getElementById('trails').checked === false && document.getElementById('vertical-tabs').checked === false");
+    try testWaitScript(web, "document.getElementById('settings')?.hidden === false && document.getElementById('trails').checked === true && document.getElementById('vertical-tabs').checked === false");
+    try std.testing.expect(private.trails and !private.vertical_tabs);
+    o.release(try testJavaScript(web, "document.getElementById('trails').click();true"));
+    try testWaitScript(web, "document.getElementById('trails').disabled === false && document.getElementById('trails').checked === false");
+    try std.testing.expect(!w.trails and !other.trails and private.trails);
+    const later = try makeWindow(null, null);
+    try std.testing.expect(!later.trails);
     // Trails show in the sidebar, so the Trails checkbox turns on vertical tabs too.
     o.release(try testJavaScript(web, "document.getElementById('trails').click();true"));
     try testWaitScript(web, "document.getElementById('trails').disabled === false && document.getElementById('trails').checked === true && document.getElementById('vertical-tabs').checked === true");
     try std.testing.expect(w.trailsShown() and other.trailsShown());
-    try std.testing.expect(!private.vertical_tabs and !private.trails);
+    try std.testing.expect(!private.vertical_tabs and private.trails);
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.trails")));
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
     // The tab bar menu's switches show on the page.
@@ -6424,6 +6480,8 @@ test "settings page switches vertical tabs and trails in every window of its pro
     o.release(try testJavaScript(web, "document.getElementById('vertical-tabs').click();true"));
     try testWaitScript(web, "document.getElementById('vertical-tabs').disabled === false && document.getElementById('vertical-tabs').checked === false");
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !w.trails);
+    try patchSettings(w, testSettingsPatch("tabs.trails", j.nullValue()));
+    try std.testing.expect(w.trails and other.trails and later.trails and !w.vertical_tabs);
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
@@ -7286,7 +7344,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{toggle}) + 1, send(menu, "indexOfItem:", isize, .{trails_item}));
-    try std.testing.expectEqual(@as(isize, 0), send(trails_item, "state", isize, .{}));
+    try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
     const background_menu = send(w.strip_doc, "menu", Id, .{});
     try std.testing.expectEqual(@as(usize, 3), send(background_menu, "numberOfItems", usize, .{}));
 
@@ -7655,6 +7713,89 @@ fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
             try std.testing.expect(broder_test_document_save_panel() == null);
         }
     }
+}
+
+test "page find bar follows the window appearance and keeps feedback clear of the query" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    try testFilePage(w.web());
+    const light = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    const dark = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")});
+    const previous = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer o.release(previous);
+    defer send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{previous});
+    send(w.native, "setAppearance:", void, .{light});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{dark});
+    try perform(w, .find);
+    try testTypeText(w, "for");
+    const deadline = model.now() + 4;
+    while (!eqText(send(w.find_message, "stringValue", Id, .{}), "No matches") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("No matches", ui.native.label(w.find_message).text());
+    const input = v(w.find_input).frame();
+    const message = v(w.find_message).frame();
+    try std.testing.expect(input.origin.x + input.size.width <= message.origin.x);
+    for ([_]Id{ light, dark }, 0..) |appearance, index| {
+        send(w.native, "setAppearance:", void, .{appearance});
+        send(w.find_panel, "displayIfNeeded", void, .{});
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshotRegion(w.find_panel, native_ui.bounds(w.find_panel), try std.fmt.bufPrint(&buffer, "{s}.find-{s}.png", .{ std.mem.span(path), if (index == 0) "light" else "dark" }));
+        }
+        const bg = send(send(w.find_panel, "layer", Id, .{}), "backgroundColor", Id, .{});
+        const rgb = send(send(o.cls("NSColor"), "colorWithCGColor:", Id, .{bg}), "colorUsingColorSpace:", Id, .{send(o.cls("NSColorSpace"), "sRGBColorSpace", Id, .{})});
+        const level = send(rgb, "redComponent", f64, .{});
+        try std.testing.expect(if (index == 0) level > 0.75 else level < 0.35);
+    }
+    ui.native.textField(w.find_input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "\x7f", 0, 51));
+    try std.testing.expectEqualStrings("", ui.native.textField(w.find_input).text());
+    try std.testing.expectEqualStrings("", ui.native.label(w.find_message).text());
+}
+
+fn clickFindButton(w: *Window, label: []const u8) !void {
+    const children = send(w.find_panel, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        const child = send(children, "objectAtIndex:", Id, .{i});
+        if (j.is(child, "NSButton") and eqText(send(child, "accessibilityLabel", Id, .{}), label)) return testClick(child);
+    }
+    return error.MissingFindButton;
+}
+
+test "page find bar navigates matches and returns focus to the page" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    const web = w.web();
+    try testFilePage(web);
+    o.release(try testJavaScript(web, "document.body.innerHTML='<p>fox</p><p>fox</p><p>fox</p>'; true"));
+    try std.testing.expect(try testShortcut(w, "f", command, 3));
+    try testTypeText(w, "fox");
+    try testWaitScript(web, "getSelection().toString() === 'fox'");
+    o.release(try testJavaScript(web, "window.startMatch = getSelection().anchorNode.parentElement; window.nextMatch = startMatch.nextElementSibling || document.body.firstElementChild; true"));
+    const next = "getSelection().anchorNode.parentElement === nextMatch";
+    const start = "getSelection().anchorNode.parentElement === startMatch";
+    try clickFindButton(w, "Next match");
+    try testWaitScript(web, next);
+    try clickFindButton(w, "Previous match");
+    try testWaitScript(web, start);
+    try std.testing.expect(broder_test_key(w.native, "\r", 0, 36));
+    try testWaitScript(web, next);
+    try std.testing.expect(broder_test_key(w.native, "\r", shift, 36));
+    try testWaitScript(web, start);
+    try std.testing.expect(try testShortcut(w, "\x1b", 0, 53));
+    try std.testing.expect(w.find_panel == null);
+    try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
+    try perform(w, .find);
+    try clickFindButton(w, "Close Find");
+    try std.testing.expect(w.find_panel == null);
+    try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
 }
 
 test "browser menus route redo and selected text into page find" {
