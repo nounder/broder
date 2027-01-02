@@ -53,6 +53,21 @@ function createRow(item) {
   error.setAttribute('role', 'status');
   error.setAttribute('aria-atomic', 'true');
   const warnings = node('ul', undefined, 'extension-details hint');
+  // Permissions Origami could not provide at the review wait here for an answer.
+  // Those the user keeps off stay listed, without the emphasis, and can still be allowed.
+  const added = node('div', undefined, 'extension-added');
+  const addedTitle = node('h3');
+  const addedText = node('p', undefined, 'secondary');
+  const addedList = node('ul', undefined, 'extension-details');
+  const allow = node('button', 'Allow');
+  allow.type = 'button';
+  allow.addEventListener('click', () => perform('extensions.allowPermissions', { id: item.id }, 'Permissions allowed.'));
+  const keepOff = node('button', 'Keep Off');
+  keepOff.type = 'button';
+  keepOff.addEventListener('click', () => perform('extensions.declinePermissions', { id: item.id }, 'Permissions kept off.'));
+  const answers = node('div', undefined, 'extension-answers');
+  answers.append(allow, keepOff);
+  added.append(addedTitle, addedText, addedList, answers);
   const details = node('details');
   const summary = node('summary', 'Permissions and website access');
   const permissions = node('ul', undefined, 'extension-details');
@@ -78,8 +93,8 @@ function createRow(item) {
   restart.id = `restart-${item.id}`;
   restart.setAttribute('role', 'status');
   enabled.setAttribute('aria-describedby', restart.id);
-  root.append(heading, description, warnings, error, details, controls, restart, logs);
-  return { root, image, name, version, description, warnings, error, permissions, origins, enabled, state, options, remove, path, revealLog, restart };
+  root.append(heading, description, warnings, error, added, details, controls, restart, logs);
+  return { root, image, name, version, description, warnings, error, added, addedTitle, addedText, addedList, allow, keepOff, permissions, origins, enabled, state, options, remove, path, revealLog, restart };
 }
 
 function render(data) {
@@ -129,6 +144,16 @@ function render(data) {
     icon(row.image, item.icon);
     list(row.warnings, item.warnings, '');
     row.warnings.hidden = !item.warnings?.length;
+    const waiting = item.newPermissions?.length > 0;
+    const kept = !waiting && item.declinedPermissions?.length > 0;
+    list(row.addedList, waiting ? item.newPermissions : kept ? item.declinedPermissions : [], '');
+    row.added.hidden = !waiting && !kept;
+    row.added.classList.toggle('answered', kept);
+    row.addedTitle.textContent = kept ? 'Permissions kept off' : 'New permissions';
+    row.addedText.textContent = kept
+      ? 'You chose to keep these off. You can allow them at any time.'
+      : 'This extension asked for these when you installed it, and Origami could not provide them then. It can now. They stay off until you allow them.';
+    row.keepOff.hidden = !waiting;
     list(row.permissions, item.permissions, 'No additional permissions.');
     list(row.origins, item.origins, 'No website access.');
     if (!operation) row.enabled.checked = item.enabled;
@@ -137,9 +162,11 @@ function render(data) {
     row.enabled.setAttribute('aria-label', `Enable ${item.name}`);
     row.options.setAttribute('aria-label', `Options for ${item.name}`);
     row.remove.setAttribute('aria-label', `Remove ${item.name}`);
+    row.allow.setAttribute('aria-label', kept ? `Allow the permissions kept off for ${item.name}` : `Allow new permissions for ${item.name}`);
+    row.keepOff.setAttribute('aria-label', `Keep new permissions off for ${item.name}`);
     row.revealLog.setAttribute('aria-label', `Show log for ${item.name} in Finder`);
     logPath(row.path, row.revealLog, item.logPath);
-    for (const control of [row.enabled, row.options, row.remove]) control.disabled = busy();
+    for (const control of [row.enabled, row.options, row.remove, row.allow, row.keepOff]) control.disabled = busy();
     row.options.disabled ||= Boolean(item.restartRequired);
   }
   element('empty').hidden = items.length !== 0;

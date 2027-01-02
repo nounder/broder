@@ -15,6 +15,9 @@ static BOOL documentURL(NSURL *url) {
 static NSString *assetKey(NSURL *url) {
     // Compare exact serialization, not decoded filesystem paths. Encodings, ports,
     // credentials, queries and fragments are deliberately outside the allowlist.
+    // The Zig asset callback matches each complete icon key against the embedded previews.
+    if ([url.absoluteString hasPrefix:@"origami://settings/icons/"] && [url.absoluteString hasSuffix:@".webp"])
+        return [url.absoluteString substringFromIndex:@"origami://".length];
     for (NSString *host in @[@"settings", @"history", @"extensions", @"bookmarks"]) {
         NSString *base = [NSString stringWithFormat:@"origami://%@/", host];
         if ([url.absoluteString isEqual:base]) return [host stringByAppendingString:@"/index.html"];
@@ -163,7 +166,8 @@ static NSString *assetKey(NSURL *url) {
         [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]];
         return;
     }
-    NSString *type = [key hasSuffix:@".html"] ? @"text/html; charset=utf-8" : [key hasSuffix:@".css"] ? @"text/css; charset=utf-8" : @"text/javascript; charset=utf-8";
+    NSString *type = [key hasSuffix:@".webp"] ? @"image/webp" :
+        [key hasSuffix:@".html"] ? @"text/html; charset=utf-8" : [key hasSuffix:@".css"] ? @"text/css; charset=utf-8" : @"text/javascript; charset=utf-8";
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type":type, @"Content-Security-Policy":policy, @"X-Content-Type-Options":@"nosniff", @"Cache-Control":@"no-store"}];
     [task didReceiveResponse:response];
     if (![self.tasks containsObject:task]) return;
@@ -189,7 +193,7 @@ static NSString *assetKey(NSURL *url) {
         reject(@"invalid_request", @"Malformed or oversized request."); return;
     }
     NSArray *allowed = [self.route isEqual:@"origami://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
-        [self.route isEqual:@"origami://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] :
+        [self.route isEqual:@"origami://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.allowPermissions", @"extensions.declinePermissions", @"extensions.openStore", @"extensions.revealLog"] :
         [self.route isEqual:@"origami://bookmarks/"] ? @[@"bookmarks.get", @"bookmarks.open", @"bookmarks.createGroup", @"bookmarks.update", @"bookmarks.delete"] : @[@"history.query", @"history.open", @"history.delete"];
     if (![allowed containsObject:method]) { reject(@"unknown_method", @"This method is not available on this page."); return; }
     for (OrigamiInternalReply *pending in self.pending) {

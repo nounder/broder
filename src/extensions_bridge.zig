@@ -3,7 +3,7 @@
 const std = @import("std");
 const o = @import("objc.zig");
 const j = @import("internal_json.zig");
-pub const Method = enum { get, install, cancel, setEnabled, remove, options, openStore, revealLog };
+pub const Method = enum { get, install, cancel, setEnabled, remove, options, allowPermissions, declinePermissions, openStore, revealLog };
 pub const Request = union(Method) {
     get,
     install: []const u8,
@@ -11,6 +11,11 @@ pub const Request = union(Method) {
     setEnabled: struct { id: []const u8, enabled: bool },
     remove: []const u8,
     options: []const u8,
+    /// Allows every permission waiting on the extension, or kept off for it.
+    /// Native code knows which.
+    allowPermissions: []const u8,
+    /// Keeps off every permission waiting on the extension.
+    declinePermissions: []const u8,
     openStore,
     revealLog: ?[]const u8,
 };
@@ -56,10 +61,15 @@ pub fn parse(method: []const u8, params: o.Id) !Request {
             const enabled = try j.boolValue(j.get(params, "enabled"));
             return .{ .setEnabled = .{ .id = id, .enabled = enabled } };
         },
-        .remove, .options => {
+        .remove, .options, .allowPermissions, .declinePermissions => {
             try j.keys(params, &.{"id"});
             const value = try identifier(j.get(params, "id"));
-            return if (action == .remove) .{ .remove = value } else .{ .options = value };
+            return switch (action) {
+                .remove => .{ .remove = value },
+                .options => .{ .options = value },
+                .allowPermissions => .{ .allowPermissions = value },
+                else => .{ .declinePermissions = value },
+            };
         },
     }
 }
@@ -87,6 +97,16 @@ test "extension requests reject unknown methods malformed IDs and extra fields" 
     const invalid = j.object();
     j.set(invalid, "token", o.string("ok\x00tail"));
     try std.testing.expectError(error.InvalidParameters, parse("extensions.cancel", invalid));
+    const allow = j.object();
+    j.set(allow, "id", o.string("abcdefghijklmnopabcdefghijklmnop"));
+    try std.testing.expectEqualStrings("abcdefghijklmnopabcdefghijklmnop", (try parse("extensions.allowPermissions", allow)).allowPermissions);
+    // The page names the extension only; it cannot choose what is allowed.
+    j.set(allow, "permissions", j.array());
+    try std.testing.expectError(error.InvalidParameters, parse("extensions.allowPermissions", allow));
+    try std.testing.expectError(error.InvalidParameters, parse("extensions.declinePermissions", allow));
+    const decline = j.object();
+    j.set(decline, "id", o.string("abcdefghijklmnopabcdefghijklmnop"));
+    try std.testing.expectEqualStrings("abcdefghijklmnopabcdefghijklmnop", (try parse("extensions.declinePermissions", decline)).declinePermissions);
     const reveal = j.object();
     j.set(reveal, "path", o.string("/etc/passwd"));
     try std.testing.expectError(error.InvalidParameters, parse("extensions.revealLog", reveal));

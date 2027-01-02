@@ -4,7 +4,9 @@ Settings, History, Bookmarks and Extensions use `origami://settings/`,
 `origami://history/`, `origami://bookmarks/` and `origami://extensions/`.
 Assets are fixed bundled files, never arbitrary filesystem paths. Each page has
 `index.html`, `page.js`; shared files appear under `/shared/client.js` and
-`/shared/style.css` on either host. Production has no mock fallback.
+`/shared/style.css` on each host. Settings also serves the embedded icon
+previews at `origami://settings/icons/<id>.webp` for the IDs listed below.
+Production has no mock fallback.
 
 JavaScript calls `window.webkit.messageHandlers.origami.postMessage({version:1,
 id:"unique-string", document:globalThis.__origamiDocument, method, params:{}})`, receiving a Promise of
@@ -35,10 +37,16 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
+    "tabs.vertical": false,
+    "tabs.trails": false,
+    "tabs.addressBar": true,
+    "tabs.navigationButtons": true,
+    "tabs.reloadButton": true,
     "tabs.sidebarCut": false,
     "search.engine": "duckduckgo",
     "search.agent": null,
     "search.default": "engine",
+    "appearance.appIcon": "classic",
     "appearance.glass": "regular",
     "appearance.frost": 1,
     "appearance.tint": null,
@@ -88,10 +96,13 @@ await settings.patch({
 | `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
+| `tabs.vertical`, `tabs.trails` | Booleans. Both default to false. Enabling Trails also turns on vertical tabs. |
+| `tabs.addressBar`, `tabs.navigationButtons`, `tabs.reloadButton` | Booleans. All default to true. These choices apply to horizontal and vertical tabs alike. Hiding the address bar also hides Reload and preserves its setting. |
 | `tabs.sidebarCut` | Boolean; `null` resets to false; true makes a window with vertical tabs end its sidebar below the last tab and leave the rest of that column out, so whatever is behind the window shows there. Application-wide |
 | `search.engine` | An id from `status.engines`. `null` restores `"duckduckgo"`. |
 | `search.agent` | An id from `status.agents`, or `null` to disable agent results. Installed agents are available in regular windows. Chat websites such as `duckai` are available in private windows too. |
 | `search.default` | `"engine"` or `"agent"` selects which search option the palette offers first for ordinary queries. `null` restores `"engine"`. If the agent is disabled or unavailable in the current window, the engine handles searches without changing the saved preference. |
+| `appearance.appIcon` | `"classic"`, `"koi"`, `"aurora"`, `"liquid"`, `"lotus"`, `"breaker"`, `"fuji"`, `"jade"`, `"moonrise"` or `"butterfly"`. `null` restores `"classic"`. The Dock icon changes immediately and loads again at launch. |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` (solid). `null` resets to `"regular"`. Frost applies only with glass enabled. Reduce Transparency forces a solid window. |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
@@ -120,7 +131,9 @@ any validation or storage failure leaves settings unchanged. Live-view changes a
 invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
-Profile values use the native caller's session. `adblock.enabled`,
+Profile values use the native caller's session. Setting a profile-scoped tab
+option to `null` clears the choice. Private sessions inherit the regular
+profile's tab options until they make their own choices. `adblock.enabled`, `tabs.sidebarCut`,
 `display.highRefreshRate`, `search.engine`, `search.agent`, `search.default` and every `appearance.*` key are application-wide;
 appearance changes restyle all open windows immediately. In private browsing, a patch
 mixing these global keys with profile keys is rejected
@@ -207,8 +220,15 @@ button consumes the native review token.
 
 Each installed item has `id`, `name`, `version`, `description`, `enabled`,
 `active`, `restartRequired`, `icon`
-(null or a data image), `permissions`, `origins`, `warnings`, `error`, and
-`logPath` (absolute display path or null). The top-level `logPath` identifies the
+(null or a data image), `permissions`, `granted`, `newPermissions`,
+`declinedPermissions`, `origins`, `warnings`, `error`, and `logPath` (absolute
+display path or null). `permissions` is everything the extension asked for at
+its review and `granted` the part the user has allowed. `newPermissions` lists
+what Origami can provide now and could not at the review: it is off until
+`extensions.allowPermissions`, and the page shows it with Allow and Keep Off
+buttons. `declinedPermissions` lists what the user kept off with
+`extensions.declinePermissions`: it is off as well, asks for no attention, and
+the page shows it with an Allow button. The top-level `logPath` identifies the
 manager log; each item's `logPath` identifies its extension log. `enabled` is the
 persisted requested state; `active` reports a currently loaded context. Re-enabling
 an existing unloaded extension persists `enabled:true`, `active:false` and
@@ -235,6 +255,8 @@ snapshot without granting the store tab access to it.
 | `extensions.setEnabled` | `{id:string,enabled:boolean}` | Persist requested activation; disable immediately or enable after restart |
 | `extensions.remove` | `{id:string}` | Remove an installed extension |
 | `extensions.options` | `{id:string}` | Open its options in an extension-owned view |
+| `extensions.allowPermissions` | `{id:string}` | Allow everything in that extension's `newPermissions`, or in its `declinedPermissions` when nothing is new. The page cannot name permissions |
+| `extensions.declinePermissions` | `{id:string}` | Keep everything in that extension's `newPermissions` off and move it to `declinedPermissions`. The page cannot name permissions |
 | `extensions.openStore` | `{}` | Open the Chrome Web Store in an ordinary tab |
 | `extensions.revealLog` | `{}` or `{id:string}` | Reveal the manager log or an installed extension's log in Finder |
 

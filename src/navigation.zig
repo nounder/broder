@@ -18,7 +18,8 @@ const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
 const origami_web_zoom_discard = app.origami_web_zoom_discard;
-const origami_evaluate = app.origami_evaluate;
+extern "c" fn origami_icon_links(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
+extern "c" fn origami_schedule_icon_check(Id, u64) void;
 const command = app.command;
 const shift = app.shift;
 const option = app.option;
@@ -43,6 +44,12 @@ extern "c" fn origami_policy(Id, isize) void;
 pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
+        // Any other navigation that starts is the page's own, even one that
+        // overtakes what the user asked for on its way to the same address.
+        if (found.tab.direction != null and navigation != found.tab.direction) {
+            found.tab.direct(null);
+            updateMetadata(found.window, found.tab) catch |e| report(e);
+        }
         found.tab.awaiting_response = true;
         // Only a page that has not been shown yet waits for its first paint.
         // Between pages of one tab, WebKit keeps the old page until the new one
@@ -72,9 +79,7 @@ pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
         o.release(found.tab.navigation);
         found.tab.navigation = o.retain(navigation);
         found.tab.navigation_pending = !found.tab.navigation_recorded;
-        found.tab.icon_generation += 1;
-        o.release(found.tab.icon_candidates);
-        found.tab.icon_candidates = null;
+        found.tab.invalidateIconLookup();
     }
 }
 /// WebKit can ask about a navigation response it no longer has. It moves a page
@@ -135,7 +140,8 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
     origami_policy(handler, if (can_show and !attachment) 1 else 2);
 }
 fn commitVisit(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
+    // The visit is to the page that arrived, not to one that may be loading next.
+    const url = send(tab.web, "_committedURL", Id, .{}) orelse send(tab.web, "URL", Id, .{});
     const title = send(tab.web, "title", Id, .{});
     // An agent chat commits under a provisional address, which stops working when Origami quits.
     const visit = if (agent.owns(url)) null else try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
@@ -148,17 +154,23 @@ fn commitVisit(w: *Window, tab: *Tab) !void {
 }
 pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
+    found.tab.page_opened = false;
+    // Once a page has arrived, the address the user typed is behind the tab.
+    // Origami's error page for it is no arrival: reloading it asks again.
+    if (found.tab.assumed != null and send(web, "_unreachableURL", Id, .{}) == null) found.tab.assume(null);
     if (navigation != found.tab.navigation) return;
     found.tab.awaiting_response = false;
     if (found.tab.navigation_recorded) return;
     commitVisit(found.window, found.tab) catch |e| report(e);
+    // Slow subresources can hold up both the icon delegate and didFinish.
+    if (found.tab.favicon == null) origami_schedule_icon_check(web, found.tab.icon_generation);
 }
 pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
     if (navigation != found.tab.navigation) return;
     // A navigation whose response was lost ends here; its recovery carries on.
     if (found.tab.recovery != null and navigation != found.tab.recovery) return;
-    if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
+    if (found.tab.kind == .web and web_host.showFailure(web, failure, web_host.unencryptedAlternative(found.tab.assumed, failure))) return;
     found.tab.awaiting_response = false;
     if (send(web, "_committedURL", Id, .{}) != null) origami_page_presented(web, navigation);
     found.tab.navigation_pending = false;
@@ -189,6 +201,9 @@ export fn origami_page_presented(web: Id, navigation: Id) void {
     const found = forWeb(web) orelse return;
     if (found.tab.navigation != navigation or found.tab.awaiting_response) return;
     send(web, "setAlphaValue:", void, .{@as(f64, 1)});
+    // A view that comes on screen without a page of its own shows what its
+    // opener wrote, and no longer says where it was going.
+    if (found.tab.kind == .web) updateMetadata(found.window, found.tab) catch |e| report(e);
     if (found.window.selected() == found.tab) found.window.layout();
 }
 pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
@@ -201,19 +216,32 @@ pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     origami_present_page(web, navigation);
     if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
     updateMetadata(w, tab) catch |e| report(e);
-    requestFavicon(tab);
+    if (!tab.web_icon_offered) requestFavicon(tab);
     w.updateTabMetadata(tab);
 }
 const IconLookup = struct { tab_id: Id, generation: u64 };
+export fn origami_check_loading_icon(web: Id, generation: u64) void {
+    const found = forWeb(web) orelse return;
+    if (found.tab.icon_generation == generation and found.tab.favicon == null) requestFavicon(found.tab);
+}
+export fn origami_web_icon(web: Id, url: Id, offer: Id) void {
+    const found = forWeb(web) orelse return;
+    const tab = found.tab;
+    if (tab.awaiting_response or tab.web_icon_offered or tab.kind != .web) return;
+    tab.invalidateIconLookup();
+    tab.web_icon_offered = true;
+    tab.icon_candidates = o.retain(send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(url, "absoluteString", Id, .{})}));
+    advanceIcon(found.window, tab, offer);
+}
+
 pub fn requestFavicon(tab: *Tab) void {
-    tab.icon_generation += 1;
-    o.release(tab.icon_candidates);
-    tab.icon_candidates = null;
+    if (tab.kind != .web or tab.web == null) return;
+    tab.invalidateIconLookup();
     const context = alloc.create(IconLookup) catch return;
     context.* = .{ .tab_id = o.retain(tab.id), .generation = tab.icon_generation };
-    origami_evaluate(tab.web, str("Array.from(document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')).slice(0,4).map(link=>link.href)"), context, iconAddresses);
+    origami_icon_links(tab.web, str(@embedFile("favicon_candidates.js")), context, iconAddresses);
 }
-fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
+fn iconAddresses(raw: ?*anyopaque, result: Id) callconv(.c) void {
     const context: *IconLookup = @ptrCast(@alignCast(raw.?));
     defer {
         o.release(context.tab_id);
@@ -237,27 +265,29 @@ fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
             o.release(tab.icon_candidates);
             tab.icon_candidates = candidates;
             tab.icon_candidate = 0;
-            advanceIcon(w, tab);
+            advanceIcon(w, tab, null);
             return;
         }
     }
 }
-fn advanceIcon(w: *Window, tab: *Tab) void {
+fn advanceIcon(w: *Window, tab: *Tab, offer: Id) void {
     const count = send(tab.icon_candidates, "count", usize, .{});
     while (tab.icon_candidate < count) {
-        const candidate = send(tab.icon_candidates, "objectAtIndex:", Id, .{tab.icon_candidate});
-        switch (w.iconCache().get(a.url(o.text(candidate)), model.now())) {
+        const candidate = a.url(o.text(send(tab.icon_candidates, "objectAtIndex:", Id, .{tab.icon_candidate})));
+        switch (w.iconCache().getWithOffer(candidate, model.now(), offer)) {
             .pending => return,
             .ready => |image| {
                 tab.icon_candidate += 1;
                 if (image != null) {
                     o.release(tab.favicon);
                     tab.favicon = o.retain(image);
-                    w.iconCache().rememberPage(a.url(o.text(tab.url)), a.url(o.text(candidate)));
+                    w.iconCache().rememberPage(a.url(o.text(tab.url)), candidate);
                     tab.icon_candidate = count;
                     w.updateTabMetadata(tab);
                     return;
                 }
+                // A failed offer can still have other sizes or a usable root icon.
+                if (tab.web_icon_offered) return requestFavicon(tab);
             },
         }
     }
@@ -265,11 +295,39 @@ fn advanceIcon(w: *Window, tab: *Tab) void {
 pub fn iconsChanged() void {
     for (app.windows.items) |w| {
         if (w.closed) continue;
-        for (w.tabs.items) |tab| advanceIcon(w, tab);
+        for (w.tabs.items) |tab| advanceIcon(w, tab, null);
     }
 }
+/// The address a tab shows, saves and reports. A page can start a navigation
+/// that never arrives and stay on screen meanwhile, so a page's own navigation
+/// shows the page until the destination replaces it. Where the tab is going
+/// shows only for a navigation the user started through Origami, for a view
+/// that has no page yet and stays hidden until it has one, and for Origami's
+/// own error page for an address that failed.
+///
+/// A view a page opened holds, until a page of its own arrives, the empty
+/// document its opener can write into. It says where it is going only while
+/// it is hidden and on its way there. Once the navigation has ended, or the
+/// opener's writing has brought the view on screen, it says about:blank,
+/// whatever address it was opened onto or is sent to next.
+fn shownURL(tab: *Tab) Id {
+    const active = send(tab.web, "URL", Id, .{});
+    if (tab.direction != null) return active;
+    const committed = send(tab.web, "_committedURL", Id, .{});
+    if (committed == null) {
+        // A view of the user's own has nothing to show but what it was sent
+        // for, and keeps that address when the load stops or its page is lost.
+        if (!tab.page_opened) return active;
+        if (!tab.awaitsPage()) return a.url("about:blank");
+        // Still hidden. Before WebKit starts the request the view was opened
+        // for, there is nothing to say yet.
+        return active orelse if (tab.navigation != null) a.url("about:blank") else null;
+    }
+    const failed = send(tab.web, "_unreachableURL", Id, .{});
+    return if (failed != null and send(failed, "isEqual:", bool, .{active})) active else committed;
+}
 pub fn updateMetadata(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
+    const url = shownURL(tab);
     const title = send(tab.web, "title", Id, .{});
     if (url == null) return;
     const text = str(a.absolute(url));
@@ -293,12 +351,7 @@ pub fn updateMetadata(w: *Window, tab: *Tab) !void {
     };
     try db.exec("COMMIT");
     if (update_visit and tab.visit != null) notifyInternal(.history, db);
-    if (url_changed) {
-        tab.icon_generation += 1;
-        o.release(tab.icon_candidates);
-        tab.icon_candidates = null;
-        w.navigationIcon(tab, url);
-    }
+    if (url_changed) w.navigationIcon(tab, url);
     // A chat page that gives way to another page, even another chat, is over;
     // one that renames itself to its thread is not, which the realm can tell.
     if (url_changed) agent.left(o.text(tab.url), o.text(text));
@@ -324,6 +377,8 @@ pub fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     // Resolve ownership at delivery time: a live WebView can move to a child
     // window, and a replaced/closed WebView must never update its old tab.
     const found = forWeb(web) orelse return;
+    // Nothing the user asked for is on its way once the tab has stopped loading.
+    if (found.tab.direction != null and !send(web, "isLoading", bool, .{})) found.tab.direct(null);
     // Audio alone changes only the speaker and the space it takes in this
     // tab. Leave the other tabs, extension toolbars and page layout alone.
     if (changes == 4) {
@@ -351,8 +406,25 @@ pub fn websiteURL(url: Id) bool {
     }
     return false;
 }
+/// Whether the icon of a blocked window may open `url` for the frame that
+/// asked. Origami loads that address itself, and WebKit lets such a load reach
+/// what it refuses a page: a file on this Mac, or a `data:` page that stands
+/// under no site's name. The icon opens only what the page's own window.open
+/// would have: web addresses, and a local file for a page that is one itself.
+fn opensFromIcon(action: Id, url: Id) bool {
+    const scheme = o.text(send(url, "scheme", Id, .{}));
+    inline for (.{ "https", "http", "about", "blob" }) |allowed| {
+        if (std.ascii.eqlIgnoreCase(scheme, allowed)) return true;
+    }
+    if (!std.ascii.eqlIgnoreCase(scheme, "file")) return false;
+    const source = send(action, "sourceFrame", Id, .{});
+    return source != null and std.ascii.eqlIgnoreCase(o.text(send(send(source, "securityOrigin", Id, .{}), "protocol", Id, .{})), "file");
+}
 fn userInitiated(action: Id) bool {
     return send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) and send(action, "_isUserInitiated", bool, .{});
+}
+fn redirected(action: Id) bool {
+    return send(action, "respondsToSelector:", bool, .{o.sel("_isRedirect")}) and send(action, "_isRedirect", bool, .{});
 }
 fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
     const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
@@ -434,9 +506,20 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
         openExternalNavigation(found.window, found.tab, action, url);
         return;
     }
+    // The agent's server never redirects, so a redirect to one of its chats is
+    // another site's doing, and the chat page would go on to ask the agent for
+    // that chat. The server cannot tell: a browser reports where a navigation
+    // began, and this one began with the user opening the other site.
+    if (agent.owns(url) and redirected(action)) {
+        origami_policy(handler, 0);
+        return;
+    }
     const flags = send(action, "modifierFlags", usize, .{});
     const type_ = send(action, "navigationType", isize, .{});
-    if (type_ == 0 and flags & command != 0) {
+    // A middle click on a link opens it as a Command-click does. WebKit numbers
+    // the buttons of a navigation action 1 (left), 2 (right) and 4 (middle).
+    const middle = send(action, "buttonNumber", isize, .{}) == 4;
+    if (type_ == 0 and (flags & command != 0 or middle)) {
         if (flags & option != 0) {
             _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| {
                 report(e);
@@ -460,7 +543,7 @@ pub fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, featur
         // requests. Block here before external handoff or any UI allocation.
         const previous_notice = if (found.tab.blocked_popup) |popup| popup.notice_until else null;
         found.tab.clearBlockedPopup();
-        if (requested != null and websiteURL(requested)) {
+        if (requested != null and opensFromIcon(action, requested)) {
             found.tab.blocked_popup = .{ .configuration = o.retain(configuration), .request = o.retain(send(action, "request", Id, .{})), .features = o.retain(features), .notice_until = previous_notice orelse model.now() + 4 };
             // Repeated requests replace the pending request without queuing a
             // timer for every blocked window or extending the notice forever.
@@ -505,6 +588,7 @@ pub fn createRequestedWeb(source: *Window, opener: *Tab, configuration: Id, requ
     try destination.syncTabs();
     for (destination.tabs.items) |tab| if (eq(tab.id, id)) {
         destination.createWebView(tab, configuration);
+        tab.page_opened = true;
         // WebKit starts this request after the delegate returns. Use its known
         // destination now so target=_blank tabs never begin with a cached globe.
         if (requested != null) destination.navigationIcon(tab, requested);

@@ -8,6 +8,29 @@ const app = @import("app.zig");
 
 const alloc = std.heap.c_allocator;
 
+// Use the built-in pages' CSS palette at compile time. The native Downloads
+// page can follow both appearances without spinning up a WebKit process.
+fn pageColor(comptime name: []const u8) rui.Color {
+    @setEvalBranchQuota(5000);
+    const css = @import("internal_assets").style_css;
+    const token = "--" ++ name ++ ": #";
+    const light = std.mem.indexOf(u8, css, token).? + token.len;
+    const dark = std.mem.indexOfPos(u8, css, light, token).? + token.len;
+    return .adaptive(cssColor(css[light..]), cssColor(css[dark..]));
+}
+
+fn cssColor(comptime value: []const u8) rui.Color {
+    const hex = value[0..std.mem.indexOfScalar(u8, value, ';').?];
+    const rgb = if (hex.len == 3) &[_]u8{ hex[0], hex[0], hex[1], hex[1], hex[2], hex[2] } else hex;
+    return .hex(std.fmt.parseInt(u24, rgb, 16) catch @compileError("Invalid built-in page color"));
+}
+
+const background = pageColor("background");
+const surface = pageColor("surface");
+const text = pageColor("text");
+const secondary = pageColor("secondary");
+const border = pageColor("border");
+
 const Row = struct {
     id: []const u8,
     name: []const u8,
@@ -37,6 +60,9 @@ pub const DownloadsPage = struct {
     host: rui_host.Host,
     directory: rui.Signal([]const u8),
     rows: rui.List(Row),
+    side_padding: rui.Signal(f64),
+    top_padding: rui.Signal(f64),
+    section_padding: rui.Signal(f64),
 
     pub fn create(window: *app.Window) !*DownloadsPage {
         const runtime = rui.Runtime.create(alloc);
@@ -47,6 +73,9 @@ pub const DownloadsPage = struct {
             .host = undefined,
             .directory = scope.signal([]const u8, ""),
             .rows = .init(scope),
+            .side_padding = scope.signal(f64, 28),
+            .top_padding = scope.signal(f64, 38),
+            .section_padding = scope.signal(f64, 20),
         };
         runtime.setRoot(self.buildView(scope));
         self.host = .init(runtime);
@@ -60,6 +89,13 @@ pub const DownloadsPage = struct {
     }
 
     pub fn setFrame(self: *const DownloadsPage, frame: o.Rect) void {
+        // Match the narrow layout in shared/style.css.
+        const compact = frame.size.width <= 520;
+        self.host.runtime.beginBatch();
+        self.side_padding.set(if (compact) 16 else 28);
+        self.top_padding.set(if (compact) 24 else 38);
+        self.section_padding.set(if (compact) 16 else 20);
+        self.host.runtime.endBatch();
         self.host.setFrame(frame);
     }
 
@@ -160,97 +196,131 @@ pub const DownloadsPage = struct {
     }
 
     fn buildView(self: *DownloadsPage, scope: *rui.Scope) rui.Node {
+        const heading = rui.Column(scope, .{ .spacing = 5, .alignment = .leading, .max_width = rui.infinity }, .{
+            rui.Text(scope, .{ .text = "Downloads", .size = 29, .weight = .bold, .color = text, .min_height = 43.5 }),
+            rui.Text(scope, .{ .text = self.directory, .size = 14, .color = secondary, .min_height = 21, .selectable = true }),
+        });
+        const actions = rui.Row(scope, .{ .spacing = 8 }, .{
+            button(scope, "Show Folder", scope.action(self.window, app.openDownloadFolder)),
+            rui.If(scope, scope.computed(bool, self.rows, hasFinished), .{
+                .then = button(scope, "Clear Finished", scope.action(self.window, app.clearFinishedDownloads)),
+            }),
+        });
+        const empty = rui.Column(scope, .{
+            .spacing = 8,
+            .alignment = .leading,
+            .padding = self.section_padding,
+            .max_width = rui.infinity,
+            .background = surface,
+            .border_color = border,
+            .corner_radius = 12,
+        }, .{
+            rui.Text(scope, .{ .text = "No downloads yet", .size = 15, .weight = .semibold, .color = text }),
+            rui.Text(scope, .{
+                .text = if (self.window.mode == .private) "Files remain on disk after private browsing ends." else "Files you download will appear here.",
+                .size = 14,
+                .color = secondary,
+            }),
+        });
+        // Keep the entire page scrollable, including the header at short heights.
+        const main = rui.Column(scope, .{
+            .alignment = .leading,
+            .spacing = 26,
+            .padding_h = self.side_padding,
+            .padding_v = self.top_padding,
+            .max_width = 850,
+        }, .{
+            heading,
+            rui.Column(scope, .{ .spacing = 16, .alignment = .leading, .max_width = rui.infinity }, .{
+                actions,
+                rui.If(scope, scope.computed(bool, self.rows, hasRows), .{
+                    .then = rui.ForEach(scope, self.rows, self, renderRow),
+                    .otherwise = empty,
+                }),
+            }),
+        });
+        return rui.Scroll(scope, .{ .max_width = rui.infinity, .max_height = rui.infinity, .background = background }, .{
+            rui.Column(scope, .{ .alignment = .center, .max_width = rui.infinity }, .{main}),
+        });
+    }
+
+    fn button(scope: *rui.Scope, title: []const u8, action: rui.Action) rui.Node {
+        const hovered = scope.signal(bool, false);
+        return rui.Button(scope, .{
+            .text = title,
+            .style = .plain,
+            .hovered = hovered,
+            .on_click = action,
+            .background = surface,
+            .border_color = scope.computed(rui.Color, hovered, buttonBorder),
+            .corner_radius = 7,
+        }, .{
+            rui.Text(scope, .{ .text = title, .size = 14, .color = text, .padding_h = 11, .padding_v = 6, .min_height = 33 }),
+        });
+    }
+
+    fn buttonBorder(hovered: rui.Signal(bool)) rui.Color {
+        return if (hovered.get()) secondary else border;
+    }
+
+    fn renderRow(self: *DownloadsPage, scope: *rui.Scope, _: u64, row: rui.Record(Row)) rui.Node {
+        const context: RowContext = .{ .window = self.window, .row = row };
+        const file = rui.Row(scope, .{ .spacing = 12, .alignment = .center }, .{
+            rui.Icon(scope, .{ .icon = scope.computed([]const u8, row, rowIcon), .size = 22, .color = secondary }),
+            rui.Column(scope, .{ .spacing = 4, .alignment = .leading, .max_width = rui.infinity }, .{
+                rui.Text(scope, .{ .text = row.field(.name), .tooltip = row.field(.name), .size = 15, .weight = .semibold, .color = text, .line_limit = 1 }),
+                rui.Text(scope, .{ .text = row.field(.host), .size = 13, .color = secondary, .line_limit = 1 }),
+            }),
+            rui.If(scope, row.field(.downloading), .{
+                .otherwise = rui.Button(scope, .{
+                    .icon = "xmark",
+                    .style = .plain,
+                    .color = secondary,
+                    .width = 28,
+                    .height = 28,
+                    .accessibility_label = "Remove Download",
+                    .tooltip = "Remove from list",
+                    .on_click = scope.action(context, onRow(app.removeDownloadById)),
+                }, .{}),
+            }),
+        });
+        const status = rui.Column(scope, .{ .spacing = 6, .alignment = .leading, .max_width = rui.infinity }, .{
+            rui.If(scope, row.field(.downloading), .{
+                .then = rui.Progress(scope, .{ .fraction = row.field(.fraction), .indeterminate = row.field(.indeterminate) }),
+            }),
+            rui.Text(scope, .{ .text = row.field(.status), .size = 13, .color = secondary }),
+        });
         return rui.Column(scope, .{
             .spacing = 14,
             .alignment = .leading,
-            .padding = 24,
-            .max_width = 960,
-            .max_height = rui.infinity,
+            .padding = self.section_padding,
+            .max_width = rui.infinity,
+            .background = surface,
+            .border_color = border,
+            .corner_radius = 12,
         }, .{
-            rui.Row(scope, .{ .spacing = 10, .alignment = .center }, .{
-                rui.Icon(scope, .{ .icon = "arrow.down.circle", .size = 22 }),
-                rui.Text(scope, .{ .text = "Downloads", .size = 22, .weight = .semibold }),
-            }),
-            rui.Row(scope, .{ .spacing = 10, .alignment = .center }, .{
-                rui.Text(scope, .{ .text = self.directory, .size = 13, .color = .secondary, .line_limit = 1 }),
-                rui.Spacer(scope),
-                rui.Button(scope, .{ .text = "Show Folder", .style = .bordered, .on_click = scope.action(self.window, app.openDownloadFolder) }, .{}),
-                rui.Button(scope, .{ .text = "Clear Finished", .style = .bordered, .on_click = scope.action(self.window, app.clearFinishedDownloads) }, .{}),
-            }),
-            rui.Divider(scope),
-            rui.If(scope, scope.computed(bool, self.rows, hasRows), .{
-                .then = rui.Scroll(scope, .{ .max_width = rui.infinity, .max_height = rui.infinity }, .{
-                    rui.Column(scope, .{ .spacing = 10, .alignment = .leading, .max_width = rui.infinity }, .{
-                        rui.ForEach(scope, self.rows, self.window, renderRow),
-                    }),
-                }),
-                .otherwise = rui.Column(scope, .{
-                    .spacing = 10,
-                    .alignment = .center,
-                    .padding = 60,
-                    .max_width = rui.infinity,
-                    .max_height = rui.infinity,
-                }, .{
-                    rui.Icon(scope, .{ .icon = "arrow.down.circle", .size = 44, .color = .secondary }),
-                    rui.Text(scope, .{ .text = "No Downloads", .size = 22, .weight = .medium }),
-                    rui.Text(scope, .{
-                        .text = if (self.window.mode == .private) "Files remain on disk after private browsing ends." else "Files you download will appear here.",
-                        .size = 13,
-                        .color = .secondary,
-                        .alignment = .center,
+            file,
+            rui.Row(scope, .{ .spacing = 8, .alignment = .center }, .{
+                status,
+                rui.If(scope, row.field(.downloading), .{
+                    .then = button(scope, "Cancel", scope.action(context, onRow(app.cancelDownloadById))),
+                    .otherwise = rui.If(scope, row.field(.can_open), .{
+                        .then = rui.Row(scope, .{ .spacing = 8, .min_width = 186 }, .{
+                            button(scope, "Open", scope.action(context, onRow(app.openDownloadById))),
+                            button(scope, "Show in Finder", scope.action(context, onRow(app.revealDownloadById))),
+                        }),
+                        .otherwise = rui.If(scope, row.field(.can_retry), .{
+                            .then = button(scope, "Retry", scope.action(context, onRow(app.retryDownloadById))),
+                        }),
                     }),
                 }),
             }),
         });
     }
 
-    fn renderRow(window: *app.Window, scope: *rui.Scope, _: u64, row: rui.Record(Row)) rui.Node {
-        const context: RowContext = .{ .window = window, .row = row };
-        return rui.Row(scope, .{
-            .spacing = 14,
-            .alignment = .center,
-            .padding = 14,
-            .background = .control,
-            .corner_radius = 10,
-            .border_color = rui.Color.primary.opacity(0.08),
-            .max_width = rui.infinity,
-        }, .{
-            rui.Icon(scope, .{ .icon = scope.computed([]const u8, row, rowIcon), .size = 24, .color = .secondary }),
-            rui.Column(scope, .{ .spacing = 5, .alignment = .leading, .max_width = rui.infinity }, .{
-                rui.Text(scope, .{ .text = row.field(.name), .size = 14, .weight = .medium, .line_limit = 1 }),
-                rui.If(scope, row.field(.downloading), .{
-                    .then = rui.Column(scope, .{ .spacing = 4, .alignment = .leading, .max_width = rui.infinity }, .{
-                        rui.Progress(scope, .{ .fraction = row.field(.fraction), .indeterminate = row.field(.indeterminate) }),
-                        rui.Text(scope, .{ .text = row.field(.status), .size = 12, .color = .secondary, .monospaced = true }),
-                    }),
-                    .otherwise = rui.Text(scope, .{ .text = row.field(.status), .size = 12, .color = .secondary }),
-                }),
-                rui.Text(scope, .{ .text = row.field(.host), .size = 12, .color = .secondary, .line_limit = 1 }),
-            }),
-            rui.If(scope, row.field(.downloading), .{
-                .then = rui.Button(scope, .{ .text = "Cancel", .style = .bordered, .on_click = scope.action(context, onRow(app.cancelDownloadById)) }, .{}),
-                .otherwise = rui.Row(scope, .{ .spacing = 8, .alignment = .center }, .{
-                    rui.If(scope, row.field(.can_open), .{
-                        .then = rui.Row(scope, .{ .spacing = 8 }, .{
-                            rui.Button(scope, .{ .text = "Open", .style = .bordered, .on_click = scope.action(context, onRow(app.openDownloadById)) }, .{}),
-                            rui.Button(scope, .{ .text = "Show in Finder", .style = .bordered, .on_click = scope.action(context, onRow(app.revealDownloadById)) }, .{}),
-                        }),
-                        .otherwise = rui.Button(scope, .{
-                            .text = "Retry",
-                            .style = .bordered,
-                            .visible = row.field(.can_retry),
-                            .on_click = scope.action(context, onRow(app.retryDownloadById)),
-                        }, .{}),
-                    }),
-                    rui.Button(scope, .{
-                        .text = "×",
-                        .style = .plain,
-                        .accessibility_label = "Remove Download",
-                        .on_click = scope.action(context, onRow(app.removeDownloadById)),
-                    }, .{}),
-                }),
-            }),
-        });
+    fn hasFinished(rows: rui.List(Row)) bool {
+        for (0..rows.count()) |index| if (!rows.at(index).field(.downloading).get()) return true;
+        return false;
     }
 
     fn hasRows(rows: rui.List(Row)) bool {

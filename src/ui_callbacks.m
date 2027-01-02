@@ -64,6 +64,32 @@
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)selector {
     if (editor.hasMarkedText) return NO; // Let the input method finish composition.
+    // Rapid arrow-key traversal can leave a caret just outside the single-line
+    // editor. Keep AppKit's native movement and correct only a missed scroll.
+    if ([control.identifier isEqualToString:@"OrigamiPaletteInput"] &&
+        (selector == @selector(moveLeft:) || selector == @selector(moveRight:))) {
+        if (selector == @selector(moveLeft:)) [editor moveLeft:control];
+        else [editor moveRight:control];
+        NSTextLayoutManager *manager = editor.textLayoutManager;
+        NSTextRange *selection = manager.textSelections.firstObject.textRanges.firstObject;
+        if (selection.isEmpty) {
+            [manager enumerateTextSegmentsInRange:selection type:NSTextLayoutManagerSegmentTypeSelection options:0
+                usingBlock:^BOOL(NSTextRange *range, CGRect frame, CGFloat baseline, NSTextContainer *container) {
+                    CGFloat x = frame.origin.x + editor.textContainerOrigin.x;
+                    NSRect visible = editor.visibleRect;
+                    NSView *clip = editor.superview;
+                    if ((x < NSMinX(visible) || x > NSMaxX(visible)) && [clip isKindOfClass:NSClipView.class]) {
+                        // The borderless editor overhangs its field, so use the
+                        // field width for the trailing limit.
+                        CGFloat limit = NSWidth(editor.frame) - NSWidth(control.bounds);
+                        CGFloat left = MAX(0, MIN(x - NSWidth(visible) / 2, limit));
+                        [clip setBoundsOrigin:NSMakePoint(left, NSMinY(clip.bounds))];
+                    }
+                    return NO;
+                }];
+        }
+        return YES;
+    }
     NSUInteger event;
     if (selector == @selector(cancelOperation:)) event = 1;
     else if (selector == @selector(insertNewline:)) event = 2;
@@ -205,10 +231,20 @@ void origami_ui_hover_observe(void *parent, void (*observer)(void *, void *, BOO
 @property(weak) NSView *hoverBackground;
 @property(strong) NSTrackingArea *hoverArea;
 @end
-@implementation OrigamiUIHoverButton
+@implementation OrigamiUIHoverButton {
+    BOOL _pointerInside;
+}
 - (BOOL)isFlipped { return YES; }
-- (void)mouseEntered:(NSEvent *)event { self.hoverBackground.hidden=NO; }
-- (void)mouseExited:(NSEvent *)event { self.hoverBackground.hidden=YES; }
+- (void)updateHoverBackground {
+    self.hoverBackground.hidden = !_pointerInside || !self.enabled;
+}
+- (void)setEnabled:(BOOL)enabled {
+    BOOL changed = self.enabled != enabled;
+    [super setEnabled:enabled];
+    if (changed) [self updateHoverBackground];
+}
+- (void)mouseEntered:(NSEvent *)event { _pointerInside = YES; [self updateHoverBackground]; }
+- (void)mouseExited:(NSEvent *)event { _pointerInside = NO; [self updateHoverBackground]; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
@@ -216,7 +252,7 @@ void origami_ui_hover_observe(void *parent, void (*observer)(void *, void *, BOO
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
         owner:self userInfo:nil];
     [self addTrackingArea:self.hoverArea];
-    BOOL hovering=self.window.visible && NSPointInRect([self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil],self.visibleRect);
-    self.hoverBackground.hidden=!hovering;
+    _pointerInside = self.window.visible && NSPointInRect([self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil], self.visibleRect);
+    [self updateHoverBackground];
 }
 @end

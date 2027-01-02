@@ -67,7 +67,7 @@ pub const Store = struct {
         return @intCast(try self.db.scalar("SELECT count(*) FROM tabs WHERE window_id=?", &.{obj(self.window)}));
     }
     pub fn rows(self: Store) !sql.Query {
-        return self.db.query("SELECT id,kind,url,title,source_tab_id,collapsed FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
+        return self.db.query("SELECT id,kind,url,title,source_tab_id,collapsed,color FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
     }
     pub fn add(self: *Store, kind: Kind, url: o.Id, select_tab: bool) !o.Id {
         return self.insert(kind, url, select_tab, null);
@@ -159,7 +159,7 @@ pub const Store = struct {
         const current_tab = try self.selected();
         const preferred = o.retain(if (std.mem.eql(u8, o.text(current_tab), o.text(id))) try self.preferredAfterClose(id) else null);
         defer o.release(preferred);
-        try self.db.execute("INSERT INTO closed_tabs(kind,url,title,closed_at) SELECT kind,url,title,? FROM tabs WHERE id=? AND window_id=?", &.{ .{ .real = now() }, obj(id), obj(self.window) });
+        try self.db.execute("INSERT INTO closed_tabs(kind,url,title,closed_at,color) SELECT kind,url,title,?,color FROM tabs WHERE id=? AND window_id=?", &.{ .{ .real = now() }, obj(id), obj(self.window) });
         try self.leaveTrail(id);
         try self.db.execute("DELETE FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
         try self.db.exec("DELETE FROM closed_tabs WHERE sequence NOT IN (SELECT sequence FROM closed_tabs ORDER BY sequence DESC LIMIT 20)");
@@ -178,6 +178,8 @@ pub const Store = struct {
         const kind = std.meta.stringToEnum(Kind, row.text(1)) orelse return error.InvalidTabKind;
         const url = if (row.isNull(2)) null else a.url(row.text(2));
         const id = if (kind == .web) try self.add(kind, url, true) else try self.native(kind);
+        // It comes back with the color it had; a native page already open keeps its own.
+        try self.db.execute("UPDATE tabs SET color=COALESCE(color,(SELECT color FROM closed_tabs WHERE sequence=?2)) WHERE id=?1", &.{ obj(id), .{ .integer = sequence } });
         try self.db.execute("DELETE FROM closed_tabs WHERE sequence=?", &.{.{ .integer = sequence }});
         return id;
     }
@@ -198,7 +200,7 @@ pub const Store = struct {
         try self.db.execute("INSERT INTO closed_windows(frame,selected_tab_id,closed_at,popup) SELECT frame,selected_tab_id,?,popup FROM windows WHERE id=?", &.{ .{ .real = now() }, obj(self.window) });
         const sequence = try self.db.scalar("SELECT last_insert_rowid()", &.{});
         try self.db.execute(
-            "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id,collapsed) SELECT ?,id,position,kind,url,title,source_tab_id,collapsed FROM tabs WHERE window_id=?",
+            "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id,collapsed,color) SELECT ?,id,position,kind,url,title,source_tab_id,collapsed,color FROM tabs WHERE window_id=?",
             &.{ .{ .integer = sequence }, obj(self.window) },
         );
         try self.db.execute("DELETE FROM windows WHERE id=?", &.{obj(self.window)});
@@ -217,9 +219,9 @@ pub const Store = struct {
         errdefer db.exec("ROLLBACK") catch {};
         try db.execute("INSERT INTO windows(id,position,selected_tab_id,frame,popup) SELECT ?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows),selected_tab_id,frame,popup FROM closed_windows WHERE sequence=?", &.{ obj(id), .{ .integer = sequence } });
         try db.execute(
-            \\INSERT INTO tabs(id,window_id,position,kind,url,title,source_tab_id,collapsed)
+            \\INSERT INTO tabs(id,window_id,position,kind,url,title,source_tab_id,collapsed,color)
             \\SELECT tab.id,?1,tab.position,tab.kind,tab.url,tab.title,
-            \\  (SELECT source.id FROM closed_window_tabs AS source WHERE source.window_sequence=?2 AND source.id=tab.source_tab_id),tab.collapsed
+            \\  (SELECT source.id FROM closed_window_tabs AS source WHERE source.window_sequence=?2 AND source.id=tab.source_tab_id),tab.collapsed,tab.color
             \\FROM closed_window_tabs AS tab WHERE tab.window_sequence=?2 ORDER BY tab.position
         , &.{ obj(id), .{ .integer = sequence } });
         try db.execute("INSERT INTO tab_focus(tab_id,window_id,sequence,last_active_at) SELECT selected_tab_id,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM tab_focus),? FROM closed_windows WHERE sequence=? AND selected_tab_id IS NOT NULL", &.{ obj(id), .{ .real = now() }, .{ .integer = sequence } });
@@ -374,6 +376,10 @@ pub const Store = struct {
     /// Folds or unfolds the trail of tabs opened from this one.
     pub fn setCollapsed(self: Store, id: o.Id, collapsed: bool) !void {
         try self.db.execute("UPDATE tabs SET collapsed=? WHERE id=? AND window_id=?", &.{ .{ .integer = @intFromBool(collapsed) }, obj(id), obj(self.window) });
+    }
+    /// Gives the tab a color by name, or takes its color away.
+    pub fn setColor(self: Store, id: o.Id, color: ?[]const u8) !void {
+        try self.db.execute("UPDATE tabs SET color=? WHERE id=? AND window_id=?", &.{ if (color) |name| t(name) else .null, obj(id), obj(self.window) });
     }
     pub fn present(self: *Store) void {
         self.palette = true;
@@ -779,13 +785,55 @@ test "trails keep what a closed or moved tab opened a level up, and drops join a
     const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, @as(usize, 2) });
     try s.dropFiles(files, 2, root);
     try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM tabs WHERE source_tab_id=? AND url LIKE 'file:%'", &.{obj(root)}));
-    // A closed window brings back its trails and folds.
+    // A closed window brings back its trails, folds and colors.
     try other.setCollapsed(opened, true);
+    try other.setColor(opened, "purple");
     try std.testing.expect(try other.snapshotWindow());
     const restored_id = (try Store.restoreWindow(db)).?;
     defer o.release(restored_id);
     try expectSource(db, grandchild, opened);
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT collapsed FROM tabs WHERE id=?", &.{obj(opened)}));
+    try std.testing.expectEqualStrings("purple", o.text(try db.string("SELECT color FROM tabs WHERE id=?", &.{obj(opened)})));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT color IS NULL FROM tabs WHERE id=?", &.{obj(grandchild)}));
+}
+
+test "a tab keeps its color in another window and when it is closed and reopened" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    var other = try Store.init(db, null);
+    defer other.deinit();
+    const kept = try s.add(.web, a.url("https://kept.test/"), true);
+    const colored = try s.add(.web, a.url("https://colored.test/"), false);
+    try s.setColor(colored, "blue");
+    // Another window's store cannot color it.
+    try other.setColor(colored, "red");
+    try std.testing.expectEqualStrings("blue", o.text(try db.string("SELECT color FROM tabs WHERE id=?", &.{obj(colored)})));
+    const rows_ = try s.rows();
+    defer rows_.deinit();
+    try std.testing.expect(try rows_.next() and rows_.isNull(6));
+    try std.testing.expect(try rows_.next());
+    try std.testing.expectEqualStrings("blue", rows_.text(6));
+    try s.moveTo(colored, 0, &other, 0, false, null);
+    try std.testing.expectEqualStrings("blue", o.text(try db.string("SELECT color FROM tabs WHERE id=? AND window_id=?", &.{ obj(colored), obj(other.window) })));
+    _ = try other.add(.web, null, false);
+    try other.close(colored);
+    const reopened = (try other.reopen()).?;
+    try std.testing.expectEqualStrings("blue", o.text(try db.string("SELECT color FROM tabs WHERE id=?", &.{obj(reopened)})));
+    try other.setColor(reopened, null);
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT color IS NULL FROM tabs WHERE id=?", &.{obj(reopened)}));
+    // A reopened native page that is already open keeps the color it has.
+    const closed_page = try s.add(.history, null, false);
+    try s.setColor(closed_page, "green");
+    try s.close(closed_page);
+    const open_page = try s.add(.history, null, false);
+    try s.setColor(open_page, "pink");
+    try std.testing.expectEqualStrings(o.text(open_page), o.text((try s.reopen()).?));
+    try std.testing.expectEqualStrings("pink", o.text(try db.string("SELECT color FROM tabs WHERE id=?", &.{obj(open_page)})));
+    _ = kept;
 }
 
 test "cross-window move preserves identity and focus; SQL search spans windows" {

@@ -43,14 +43,9 @@ pub fn set(db: sql.Database, kind: Kind, origin: ?[]const u8, decision: Decision
         try db.setSetting(try std.fmt.bufPrint(&key, "permission.{s}", .{@tagName(kind)}), @tagName(decision));
     }
 }
-pub fn requestDecision(db: sql.Database, kinds: []const Kind, url: o.Id) !Decision {
-    if (!a.secure(url)) return .block;
-    const origin = a.origin(url) orelse return .block;
-    try db.execute("INSERT OR IGNORE INTO permission_sites(origin) VALUES (?)", &.{.{ .text = o.text(origin) }});
-    return queryDecision(db, kinds, url);
-}
-
-/// Permission queries must not register a site or change its saved decisions.
+/// What is saved for a site, for a page that asks whether it may and for one
+/// that asks to. Neither lists the site in Settings or changes a decision: any
+/// page can ask, so a site is listed once the user decides something for it.
 pub fn queryDecision(db: sql.Database, kinds: []const Kind, url: o.Id) !Decision {
     if (!a.secure(url) or kinds.len == 0) return .block;
     const origin = a.origin(url) orelse return .block;
@@ -77,9 +72,9 @@ test "permissions persist and site decisions override defaults including ask" {
     try set(db, .microphone, "https://example.test", .ask);
     try std.testing.expectEqual(Decision.allow, try get(db, .camera, "https://example.test"));
     try std.testing.expectEqual(Decision.block, try get(db, .camera, "https://other.test"));
-    try std.testing.expectEqual(Decision.ask, try requestDecision(db, &.{ .camera, .microphone }, a.url("https://example.test/a")));
+    try std.testing.expectEqual(Decision.ask, try queryDecision(db, &.{ .camera, .microphone }, a.url("https://example.test/a")));
     try set(db, .microphone, "https://example.test", .block);
-    try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{ .camera, .microphone }, a.url("https://example.test")));
+    try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{ .camera, .microphone }, a.url("https://example.test")));
     try remove(db, "https://example.test");
     try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
 }
@@ -89,11 +84,11 @@ test "insecure origins cannot inherit an allow default" {
     const db = try sql.Database.open(":memory:");
     defer db.deinit();
     try set(db, .location, null, .allow);
-    try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{.location}, a.url("http://example.test")));
-    try std.testing.expectEqual(Decision.allow, try requestDecision(db, &.{.location}, a.url("http://localhost:8000")));
+    try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{.location}, a.url("http://example.test")));
+    try std.testing.expectEqual(Decision.allow, try queryDecision(db, &.{.location}, a.url("http://localhost:8000")));
 }
 
-test "permission queries are read only and share request decisions for every supported kind" {
+test "reading a site's permissions lists nothing and covers every supported kind" {
     const p = o.pool();
     defer o.release(p);
     const db = try sql.Database.open(":memory:");
@@ -106,7 +101,6 @@ test "permission queries are read only and share request decisions for every sup
         try std.testing.expectEqual(Decision.allow, try queryDecision(db, &.{kind}, url));
         try set(db, kind, "https://example.test", .block);
         try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{kind}, url));
-        try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{kind}, url));
         try set(db, kind, "https://example.test", .ask);
         try std.testing.expectEqual(Decision.ask, try queryDecision(db, &.{kind}, url));
         try remove(db, "https://example.test");

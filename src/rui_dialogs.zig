@@ -30,24 +30,34 @@ pub fn webDialog(window: *app.Window, kind: WebDialogKind, message: []const u8, 
         rui.Text(scope, .{ .text = message, .size = 14 }),
         rui.Spacer(scope),
         rui.Text(scope, .{ .text = origin, .size = 11, .color = .secondary, .line_limit = 1 }),
+        // A page decides when its messages appear and when it asks for a
+        // permission, and all of these dialogs share a place in the window. A
+        // user answering one message after another must not find Allow where
+        // OK or Cancel stood: it stands alone at the other end of the row,
+        // and the two places a message's buttons take both refuse.
         rui.Row(scope, .{ .spacing = 10, .alignment = .center }, .{
+            if (permission) rui.Button(scope, .{
+                .text = "Allow",
+                .style = .prominent,
+                .on_click = scope.action(window, accept),
+            }, .{}) else null,
+            rui.Spacer(scope),
             if (permission) rui.Button(scope, .{
                 .text = "Block",
                 .color = .destructive,
                 .style = .bordered,
                 .on_click = scope.action(window, app.blockPermissionDialog),
             }, .{}) else null,
-            rui.Spacer(scope),
             if (kind != .alert) rui.Button(scope, .{
                 .text = if (permission) "Not Now" else "Cancel",
                 .style = .bordered,
                 .on_click = scope.action(window, cancel),
             }, .{}) else null,
-            rui.Button(scope, .{
-                .text = if (permission) "Allow" else "OK",
+            if (!permission) rui.Button(scope, .{
+                .text = "OK",
                 .style = .prominent,
                 .on_click = scope.action(window, accept),
-            }, .{}),
+            }, .{}) else null,
         }),
     }));
     return .init(runtime);

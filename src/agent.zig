@@ -348,7 +348,9 @@ fn requestedOnMain(context: ?*anyopaque) callconv(.c) void {
         var name: [64]u8 = undefined;
         if (header.name.len == 0 or header.name.len > name.len) continue;
         const value = str(header.value) orelse continue;
-        j.set(headers, std.ascii.lowerString(&name, header.name), value);
+        // std.http passes any bytes through as a name; one that is not text names nothing.
+        const key = str(std.ascii.lowerString(&name, header.name)) orelse continue;
+        send(headers, "setObject:forKey:", void, .{ value, key });
     }
     j.set(message, "headers", headers);
     if (exchange.body.len > 0) j.set(message, "body", str(exchange.body) orelse return reject(exchange, 400));

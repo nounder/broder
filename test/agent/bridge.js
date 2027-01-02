@@ -61,11 +61,12 @@ export function createBridge({ harnesses = ['codex'], verbose = false, idle, gra
   const logs = [];
   let sequence = 0;
   let server;
+  let unreadable = false;
 
   /** A fake Codex process for `process`, in `workspace`. */
   function start(process) {
     const event = (name, extra) => server.dispatch({ type: 'process', process, event: name, ...extra });
-    const socket = new WebSocket(`ws://${location.host}/codex?workspace=${workspace}`);
+    const socket = new WebSocket(`ws://${location.host}/codex?workspace=${workspace}${unreadable ? '&config=unreadable' : ''}`);
     const child = { socket, queue: [], code: undefined };
     children.set(process, child);
     socket.onopen = () => { for (const data of child.queue.splice(0)) socket.send(data); };
@@ -135,6 +136,8 @@ export function createBridge({ harnesses = ['codex'], verbose = false, idle, gra
       server.dispatch({ type: 'http.request', id, method, url, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
       return Object.assign(response, { id, abort: () => { server.dispatch({ type: 'http.abort', id }); response.end(); } });
     },
+    /** Whether the Codex processes started from now on fail to read their configuration. */
+    unreadable(broken) { unreadable = broken; },
     stop() { for (const child of children.values()) child.socket.close(); },
   };
 }

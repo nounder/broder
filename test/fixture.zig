@@ -176,7 +176,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         tab_headers_released.post(io);
         return connection.reply(204, "", "", &.{});
     }
-    if (eql(u8, target, "/tab-loading") or eql(u8, target, "/tab-loading-cancel") or eql(u8, target, "/tab-loading-wait")) {
+    if (eql(u8, target, "/tab-loading") or eql(u8, target, "/tab-loading-icons") or eql(u8, target, "/tab-loading-cancel") or eql(u8, target, "/tab-loading-wait")) {
         if (eql(u8, target, "/tab-loading-wait")) {
             tab_headers_waiting.set(io);
             tab_headers_released.waitTimeout(io, seconds(15)) catch {};
@@ -184,7 +184,15 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         }
         tab_resource_released.reset();
         const title = if (eql(u8, target, "/tab-loading-cancel")) "Tab cancellation fixture" else "Tab loading fixture";
-        const body = try std.fmt.allocPrint(arena, "<!doctype html><title>{s}</title><p>Loading fixture</p><img src=\"/tab-loading-resource\">", .{title});
+        const icons = if (eql(u8, target, "/tab-loading-icons"))
+            \\<link rel="apple-touch-icon" href="/touch.png">
+            \\<link rel="icon" sizes="96x96" href="/large.png">
+            \\<link rel="icon" sizes="16x16" href="/small.png">
+            \\<link rel="icon" type="image/svg+xml" href="/icon.svg">
+            \\<link rel="shortcut icon" sizes="32x32" href="/icon.png?slow">
+        else
+            "";
+        const body = try std.fmt.allocPrint(arena, "<!doctype html><title>{s}</title>{s}<p>Loading fixture</p><img src=\"/tab-loading-resource\">", .{ title, icons });
         // The tab can cancel while the response headers are held.
         connection.reply(200, "text/html", body, &.{.{ "Cache-Control", "no-store" }}) catch {};
         return;
@@ -217,11 +225,17 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
 
     if (eql(u8, target, "/shared-icon")) return page(connection,
         \\<!doctype html><title>Two tabs with the same title</title>
-        \\<link rel="icon" href="/empty-icon.svg"><link rel="icon" href="/icon.png">
+        \\<link rel="icon" sizes="32x32" href="/empty-icon.png"><link rel="icon" href="/icon.png">
     );
-    if (eql(u8, target, "/empty-icon.svg")) return connection.reply(200, "image/svg+xml",
-        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" fill="none"><rect width="32" height="32"/></svg>
-    , &.{});
+    if (eql(u8, target, "/empty-icon.png")) {
+        // One transparent pixel: an icon with nothing to show.
+        var png: Io.Writer.Allocating = .init(arena);
+        try png.writer.writeAll("\x89PNG\r\n\x1a\n");
+        try pngChunk(&png.writer, "IHDR", &.{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 }); // 1 × 1, 8-bit RGBA
+        try pngChunk(&png.writer, "IDAT", "\x78\x01\x01\x05\x00\xfa\xff\x00\x00\x00\x00\x00\x00\x05\x00\x01");
+        try pngChunk(&png.writer, "IEND", "");
+        return connection.reply(200, "image/png", png.written(), &.{});
+    }
     if (startsWith(u8, target, "/icon.png") or eql(u8, target, "/favicon.ico")) {
         _ = icon_requests.fetchAdd(1, .monotonic);
         if (std.mem.indexOf(u8, target, "slow") != null) sleep(150);
@@ -360,6 +374,7 @@ fn repositoryFile(connection: *Connection, relative: []const u8, arena: Allocato
     const types = [_]struct { []const u8, []const u8 }{
         .{ ".html", "text/html" },        .{ ".js", "text/javascript" }, .{ ".css", "text/css" },
         .{ ".json", "application/json" }, .{ ".svg", "image/svg+xml" },  .{ ".png", "image/png" },
+        .{ ".webp", "image/webp" },
     };
     var media_type: []const u8 = "application/octet-stream";
     for (types) |entry| if (std.mem.endsWith(u8, relative, entry[0])) {
@@ -588,6 +603,9 @@ const Connection = struct {
             const received = try connection.receive(connection.buffer[connection.end..]);
             if (received == 0) return null;
             connection.end += received;
+            // A TLS hello sent to the plain server: hang up, as a site that
+            // speaks only HTTP does, rather than wait for a request line.
+            if (!connection.secure and connection.buffer[connection.start] == 0x16) return null;
         };
         const lines = try arena.dupe(u8, connection.buffer[connection.start..head_end]);
         connection.start = head_end;
@@ -842,6 +860,8 @@ const CodexSession = struct {
     /// Thread ids and originators, which live as long as the session.
     arena: std.heap.ArenaAllocator,
     originator: []const u8 = "",
+    /// This Codex cannot say what its configuration is.
+    unreadable: bool = false,
     loaded: std.StringHashMapUnmanaged([]const u8) = .empty,
     interrupted: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -944,7 +964,23 @@ fn codexRestricted(params: Value) bool {
     return eql(u8, jsonText(jsonField(params, "sandbox")) orelse "", "read-only") and
         eql(u8, jsonText(jsonField(params, "approvalPolicy")) orelse "", "never") and
         !eql(u8, jsonText(jsonField(params, "cwd")) orelse "", "") and
-        jsonField(params, "ephemeral") == null;
+        jsonField(params, "ephemeral") == null and codexToolsOff(params);
+}
+
+/// Whether a thread's settings turn off both MCP servers this Codex has, in
+/// the one form that can: Codex reads the key "mcp_servers.odd.tools.enabled"
+/// as a server `odd` and refuses the thread.
+fn codexToolsOff(params: Value) bool {
+    const config = jsonField(params, "config");
+    if (config == null or config.? != .object) return false;
+    for (config.?.object.keys()) |key| {
+        if (std.mem.startsWith(u8, key, "mcp_servers.")) return false;
+    }
+    for ([_][]const u8{ "fake-tools", "odd.tools" }) |server| {
+        const enabled = jsonField(jsonField(jsonField(config, "mcp_servers"), server), "enabled") orelse return false;
+        if (enabled != .bool or enabled.bool) return false;
+    }
+    return true;
 }
 
 fn codexStdio() !void {
@@ -962,12 +998,13 @@ fn codexStdio() !void {
 
 /// The JavaScript suites' stand-in for starting a Codex process: the client
 /// sends stdin as text messages and receives {"stdout"|"stderr": text} and
-/// {"exit": code}. `workspace` names the working directory.
+/// {"exit": code}. `workspace` names the working directory, and
+/// `config=unreadable` makes this Codex fail to read its configuration.
 fn codexWebSocket(connection: *Connection, request: *const Request, arena: Allocator) !void {
     const store = (try codexWorkspaceStore(arena, request.param(arena, "workspace") orelse "")) orelse return connection.reply(400, "text/plain", "Bad workspace\n", &.{});
     try upgrade(connection, request, null);
     const session = try gpa.create(CodexSession);
-    session.* = .{ .store = undefined, .connection = connection, .arena = .init(gpa) };
+    session.* = .{ .store = undefined, .connection = connection, .arena = .init(gpa), .unreadable = eql(u8, request.param(arena, "config") orelse "", "unreadable") };
     session.store = try session.arena.allocator().dupe(u8, store);
     defer {
         session.lock.lockUncancelable(io);
@@ -1029,7 +1066,10 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         session.lock.unlock(io);
         return session.send(.{ .id = id, .result = .{ .userAgent = "fake-codex/0", .codexHome = "/tmp", .platformFamily = "unix", .platformOs = "macos" } });
     }
-    if (eql(u8, method, "config/read")) return session.send(.{ .id = id, .result = .{ .config = .{ .mcp_servers = .{ .@"fake-tools" = .{ .command = "true" } } } } });
+    if (eql(u8, method, "config/read")) {
+        if (session.unreadable) return session.fail(id, -32603, "the fake configuration is unreadable");
+        return session.send(.{ .id = id, .result = .{ .config = .{ .mcp_servers = .{ .@"fake-tools" = .{ .command = "true" }, .@"odd.tools" = .{ .command = "true" } } } } });
+    }
     if (eql(u8, method, "model/list")) {
         // One model a page, so that a reader which stops at the first page is noticed.
         const start = jsonCursor(jsonField(params, "cursor"));
@@ -1047,9 +1087,7 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         return session.send(.{ .id = id, .result = .{ .data = shown[@min(start, count)..@min(start + 1, count)], .nextCursor = next } });
     }
     if (eql(u8, method, "thread/start")) {
-        const tools = jsonField(jsonField(params, "config"), "mcp_servers.fake-tools.enabled");
-        const tools_off = if (tools) |value| value == .bool and !value.bool else false;
-        if (!codexRestricted(params) or !tools_off) return session.fail(id, -32600, "thread/start must be read-only with approvals off and no MCP servers");
+        if (!codexRestricted(params)) return session.fail(id, -32600, "thread/start must be read-only with approvals off and no MCP servers");
         const thread = try uuid(lasting);
         session.lock.lockUncancelable(io);
         session.loaded.put(lasting, thread, session.originator) catch {};
@@ -1074,7 +1112,7 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         return session.send(.{ .id = id, .result = .{ .data = turns[@min(start, turns.len)..@min(start + 2, turns.len)], .nextCursor = next } });
     }
     if (eql(u8, method, "thread/resume")) {
-        const refusal = "thread/resume needs a saved thread, read-only with approvals off";
+        const refusal = "thread/resume needs a saved thread, read-only with approvals off and no MCP servers";
         const entry = codexSaved(arena, session.store, jsonText(jsonField(params, "threadId"))) orelse return session.fail(id, -32600, refusal);
         if (!codexRestricted(params)) return session.fail(id, -32600, refusal);
         const thread = jsonText(jsonField(entry, "id")) orelse return session.fail(id, -32600, refusal);

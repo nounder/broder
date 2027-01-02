@@ -9,11 +9,13 @@ CREATE TABLE IF NOT EXISTS windows (
 );
 -- A tab opened from another (a link, a script's window.open) keeps that tab as
 -- its source; trails nest it under the source, and collapsed folds the trail.
+-- color names the tint the user gave the tab; its trail shows it too.
 CREATE TABLE IF NOT EXISTS tabs (
   id TEXT PRIMARY KEY, window_id TEXT NOT NULL REFERENCES windows(id) ON DELETE CASCADE,
   position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL,
   source_tab_id TEXT REFERENCES tabs(id) ON DELETE SET NULL,
-  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1))
+  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1)),
+  color TEXT
 );
 CREATE INDEX IF NOT EXISTS tabs_by_url ON tabs(url);
 CREATE INDEX IF NOT EXISTS tabs_by_window ON tabs(window_id, position);
@@ -24,7 +26,7 @@ CREATE TABLE IF NOT EXISTS tab_focus (
 );
 CREATE TABLE IF NOT EXISTS closed_tabs (
   sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL,
-  closed_at REAL NOT NULL DEFAULT 0
+  closed_at REAL NOT NULL DEFAULT 0, color TEXT
 );
 CREATE TABLE IF NOT EXISTS closed_windows (
   sequence INTEGER PRIMARY KEY, frame TEXT, selected_tab_id TEXT,
@@ -34,7 +36,7 @@ CREATE TABLE IF NOT EXISTS closed_window_tabs (
   window_sequence INTEGER NOT NULL REFERENCES closed_windows(sequence) ON DELETE CASCADE,
   id TEXT NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT,
   title TEXT NOT NULL, source_tab_id TEXT,
-  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1)),
+  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1)), color TEXT,
   PRIMARY KEY(window_sequence,id)
 );
 CREATE TABLE IF NOT EXISTS permission_sites (origin TEXT PRIMARY KEY);

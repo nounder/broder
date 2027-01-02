@@ -9,6 +9,46 @@ Press **⌘K** to open the command palette or **⌘L** to edit the current addre
 
 ## Tabs and windows
 
+### Back, Forward and the address
+
+**Back** and **Forward** sit beside the window controls, and the address field
+follows them: before the tabs in the title bar, or above the tabs in the
+sidebar when tabs are vertical. The field shows the site, not the whole
+address. Click it or press **⌘L** to edit the full URL or search. Click
+**Reload** at the right end of the field to refresh the page. While the page
+loads, the same button shows **×**. Click it to stop loading.
+
+The field marks two kinds of page:
+
+- **Not Secure**, with an orange warning sign and an orange field, when the
+  page came over HTTP from another computer. Anyone on the network between you
+  and the site can read or change such a page and what you send to it. Pages
+  this Mac serves to itself (`localhost`, `127.0.0.1`) and local files are not
+  marked.
+- **Not loaded**, with the site's name dimmed, when the address did not load
+  and Origami's error page stands in its place.
+
+An HTTPS page has no mark: WebKit does not load one whose certificate it cannot
+verify. When the field is too narrow for the words and the whole site name, the
+words drop out and the sign and the color stay. Before horizontal tabs the
+field is 240 points wide, and narrows to 160 points as the window does.
+
+Right-click beside these controls, or the empty space around the tabs, to show
+or hide the navigation buttons, the address bar, or Reload. You can also use
+**Settings → Tabs → Navigation controls**. When you show the address bar again,
+Origami restores your Reload preference. Pop-up windows show their full address
+in place of tabs and have none of these controls. The same two marks stand
+before that address; a pop-up too small for the words keeps the sign. A long
+address is cut at its end, but never inside the site's name: when the name
+does not fit, it shows alone and is cut at its start, so the end of the name
+is always in view. A user name written before the site's is left out.
+
+A tab or pop-up window that a page opens stays empty, and says where it is
+going, until a page arrives there. If that navigation ends without one, or the
+page that opened it writes into it instead, it says `about:blank`. Until a
+page has arrived, nothing in it can show a message, ask for a permission or
+open a file picker.
+
 ### Vertical tabs
 
 Choose **Switch to Vertical Tabs** in the command palette. When you open a link
@@ -16,15 +56,33 @@ in a new tab, it nests under the tab that opened it. Hover over the group and
 click the control that replaces the parent tab's favicon to fold or unfold
 the group. Folding a group that contains the selected tab selects the parent.
 
+The address field moves from the title bar to the top of the sidebar, below
+**Back** and **Forward**.
+
 Drag the sidebar edge to set its width between 140 and 600 points.
 Double-click to restore the default of 242 points. Origami saves the width
-for all windows. Right-click the sidebar header for the selected tab's
-context menu. To return to the tab strip, choose **Switch to Horizontal Tabs**.
+for all windows. To return to the tab strip, choose **Switch to Horizontal Tabs**.
 
 **Cut unused sidebar space** in Settings, off by default, ends the sidebar
 below the last tab. The window leaves the rest of that column out, so whatever
 is behind it shows there and takes the clicks. The cut follows the tabs as they
 open and close, and goes away in full screen or when the tabs reach the bottom.
+
+### Tab menu and colors
+
+Right-click a tab for what concerns that tab: **Close Tab**, **Close Other
+Tabs**, **Move to New Window**, **Copy Address** and **Tab Color**. Extensions
+that offer actions for the tab add an **Extensions** submenu below them.
+Right-click the empty space around the tabs, or beside the navigation controls,
+for the bar itself: **Extensions**, **Vertical Tabs**, **Trails** and the three
+navigation controls.
+
+Click a swatch under **Tab Color** to give the tab a color, or the crossed-out
+circle to take it away. In vertical tabs with trails, one tint lies behind the
+tab and every tab nested under it. A nested tab with its own color tints the
+tabs under it instead. In the horizontal strip, or with trails off, only the
+tab that has the color shows it. A tab keeps its color across restarts, in
+another window, and when it is closed and reopened.
 
 ### Opening and restoring tabs
 
@@ -41,6 +99,18 @@ default search. Domains, IP addresses, `localhost`, and explicit URLs open direc
 input with `? ` to force a search (for example, `? example.com`), or use
 `http://` / `https://` to explicitly navigate to an unusual hostname.
 
+An address typed without `http://` or `https://` opens over HTTPS. Only this
+Mac's own names and one-word local names such as `intranet/` open over HTTP.
+If the site does not answer over HTTPS, the error page says so and offers the
+same address over HTTP, with a warning that such a page can be read and changed
+on the way. Nothing loads over HTTP until you click that link. The offer is
+left out when HTTP would fare no better (the site cannot be found, or the Mac
+is offline), when the site answered and sent the tab elsewhere first, and for
+an address you typed with `https://` yourself.
+
+Middle-click or `⌘`-click a link to open it in a new tab behind the current
+one. Hold `⇧` as well to switch to the new tab, or `⌥` to open a new window.
+
 HTTP and JavaScript redirects follow local OAuth callbacks across hosts and
 ports. Top-level links and redirects to app URL schemes open the registered
 macOS app with the original callback URL. Subframe navigations and download
@@ -52,9 +122,21 @@ Press `⌘R` to reload the current page. For **Reload from Origin**, use
 If an HTTP(S) destination fails to load, an error page keeps that destination
 in Open Location. Reload retries the failed address, including after a redirect.
 
+The address names the page on screen. When you send a tab somewhere, with an
+address, a bookmark, Back or Forward, it shows the destination at once. When a
+page sends itself somewhere, by a link or a script, the address changes once
+the new page arrives, so a page cannot sit under the address of a site that has
+not answered. History records a page when it arrives.
+
 ### Appearance
 
-Horizontal tabs share the available width up to 234 points each. If a title
+Choose a design in **Settings → App Icon** to change the Dock icon immediately.
+Origami remembers your choice across launches and shares it with private windows.
+Choose **Classic** to restore the default paper crane. Finder and the Dock when
+Origami is closed use Classic. Window presets and **Reset Appearance** leave
+your icon choice alone.
+
+Horizontal tabs share the width the navigation controls leave, up to 234 points each. If a title
 no longer fits, hover to see it in a tooltip. The accessibility label always
 includes the full title.
 
@@ -118,7 +200,8 @@ the page cancels an unfinished picker.
 Pages requesting a popup through `window.open()` open in a separate compact
 native window with a read-only address and no tab strip. Tabs and popups share
 the same favicon, loading indicator and audio icon. The popup displays these
-alongside the address in its plain header. Only tabs use capsule, selection
+alongside the address in its plain header, after **Not Secure** or **Not
+loaded** when the address field of another window would say so. Only tabs use capsule, selection
 and hover styling. Popups have no command palette or URL editing. Header clicks,
 Open Location (`⌘L`) and Command Palette (`⌘K`) cannot open an editor.
 WebKit distinguishes
@@ -135,7 +218,9 @@ hide the address/close controls or enter native fullscreen. New script-created
 windows require WebKit's user-gesture authorization. Page-load scripts cannot
 open unsolicited windows. A blocked request briefly shows “Pop-up Window Blocked”
 in its source tab, then leaves an Open Blocked Pop-up icon. Clicking it opens the
-most recent blocked request once, including download requests. Navigating away
+most recent blocked request once, including download requests. The icon keeps
+only what the page could have opened itself: a web address, or a local file
+when the page is a local file. A `data:` address is not kept. Navigating away
 or closing the source tab discards that request. Switching or moving the tab
 preserves it. Named windows, `window.opener`,
 `postMessage` and script-driven closing retain their WebKit browsing context.
@@ -167,9 +252,10 @@ the Origami menu. Open File, Save Page, Print, Full Screen and Minimize are also
 available through the command palette.
 
 Page context menus start with Back and Forward, disabled when unavailable.
-Link menus contain Open Link in New Tab and Open Link in New Window. Targeting
-an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy Audio URL,
-including media inside links. Use
+Link menus contain Open Link in New Tab and Open Link in New Window. Both are
+disabled for a link to a local file, unless the page is itself a local file.
+Targeting an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy
+Audio URL, including media inside links. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
 to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Origami, using the inspected page's browsing
@@ -226,12 +312,23 @@ again first.
 The conversation stays saved, though Codex does not keep the unfinished answer
 of a turn that was stopped.
 
+An image in an answer is not loaded until you click **Show image**. Loading it
+tells the image's site the address, and a page the agent read could have had
+that address written with words from your conversation in it. The button names
+the site, and its tooltip shows the whole address. An image that cannot load
+becomes a link to it.
+
 The agent logic is JavaScript running in its own WebKit realm with no network
 or file access. Zig's `std.http` exposes it to chat tabs on a loopback port and
 relays requests through WebKit message handlers. The realm talks to
 `codex app-server` through the same bridge. Codex runs read-only, with
-approvals off, in an empty directory inside the profile. The server starts only
-once an agent is chosen. Codex itself is one `codex app-server` process shared
+approvals off, in an empty directory inside the profile. The server runs only
+while Codex is the chosen agent: choose another agent, or none, and its port
+closes. A chat left open then says that it lost the agent, and reloading it
+continues the conversation once Codex is chosen again. The server answers chat
+tabs only. It refuses what a browser marks as asked for by a page of another
+site, or of another port on this Mac, and Origami does not follow a site's
+redirect to a chat address. Codex itself is one `codex app-server` process shared
 by every chat. It starts when **Ask Agent** is highlighted in the palette
 (including by default) or you open a chat tab, and stops after half an
 hour without use. See [the agent bridge](../src/agent.zig) for an overview of how
@@ -241,8 +338,10 @@ This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
 Sol at low reasoning effort) until you pick another model or effort from the
 picker beside the chat's input. Your selection applies to the current chat and new chats.
 Other open chats keep their settings. Origami leaves out your
-plugins, MCP servers and the other tools an answer does not need. File and
-image attachments are not supported.
+plugins, MCP servers and the other tools an answer does not need. It turns off
+each MCP server by name, so if Codex cannot report which servers it has, no
+conversation starts and the chat says why. File and image attachments are not
+supported.
 
 ## Internal pages
 
@@ -285,6 +384,18 @@ Private windows, internal pages and local files are excluded. Extensions run thr
 public `WKWebExtension` APIs, so Chrome compatibility is partial. Automatic
 updates, native messaging and optional permission grants are not supported.
 
+An extension gets the permissions Origami could provide when you reviewed it.
+If a newer Origami can provide another one that it asked for, its card on the
+Extensions page shows it under **New permissions**, and it stays off until you
+choose **Allow**. Choose **Keep Off** to answer no: the card then lists it under
+**Permissions kept off**, where you can still allow it later. While a question
+waits for an enabled extension, the Extensions menu button in the toolbar shows
+an orange dot and its menu starts with **Review New Permissions…**.
+
+An extension's options and its other pages of its own open in a plain window
+without an address. Its title starts with **Extension:** and then names the
+extension, since everything else in that window is written by the extension.
+
 An extension you install now is served from a `chrome-extension://` address,
 as in Chrome, because store extensions build such addresses themselves. One
 installed earlier keeps its `webkit-extension://` address and its saved data.
@@ -315,10 +426,13 @@ and uses WebKit's default persistent website data store. Set
 `ORIGAMI_PROFILE_DIRECTORY` to change the profile directory.
 [Database migrations](../src/database.zig) preserve existing history IDs and
 data. Version 10 stores tab relationships and whether each trail is folded.
+Version 11 stores tab colors.
 
 Origami filters history with a Zig Unicode matcher in SQLite. It stores no
 separate full-text index or normalized copy of the history. Tabs reuse a
-bounded favicon cache, with separate caches for private sessions.
+bounded favicon cache, with separate caches for private sessions. Site icons
+are read as PNG, ICO, JPEG, GIF or WebP. A site that offers only an SVG icon
+shows its `/favicon.ico` if it has one, and otherwise no icon of its own.
 
 ## Visit history and activity
 
@@ -353,8 +467,21 @@ unknown. Private profiles keep all of this in their existing in-memory database.
 Settings provides Ask, Allow, and Block defaults and per-site overrides for
 location, camera, and microphone. Requests use Origami's permission dialog.
 Allow and Block save the site's decision, while Not Now dismisses only that
-request. Navigating, switching tabs, or closing the page cancels an unfinished
+request. A site appears in Settings once a decision is saved for it, not when
+it asks. Navigating, switching tabs, or closing the page cancels an unfinished
 prompt. Private windows keep these decisions in their temporary profile.
+
+A page chooses the moment its prompt appears, so the prompt guards against a
+click meant for something else. Allow stands alone at the left of the dialog,
+away from where the buttons of a page's own messages stand; Block and Not Now
+take those places. Allow does nothing for the first half second, and Return
+never answers a permission prompt. Escape answers Not Now.
+
+Messages a page shows with `alert()`, `confirm()` and `prompt()` name the site
+of the frame that asked, and say **Embedded page at** before it when another
+site's frame inside the page asked. A tab in the background cannot show a
+message, a permission prompt or a file picker over the tab you are looking at:
+the page gets the answer it would get if you had dismissed it.
 
 Websites can check these permissions with `navigator.permissions.query()`.
 WebKit may report `prompt` before a feature has been requested, to limit
@@ -380,7 +507,8 @@ Server attachments and JavaScript downloads, including generated blob and data
 URLs, save to Downloads by default. Choose another folder in Settings. Files with
 the same name get a numbered suffix instead of replacing an existing file.
 The download button in the PDF viewer's bottom overlay saves the displayed
-document through the Downloads manager.
+document through the Downloads manager. Like every other download, that file is
+marked as coming from the web, so macOS checks it before opening it.
 
 ## Phone passkeys
 

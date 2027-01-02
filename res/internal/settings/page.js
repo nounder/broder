@@ -6,6 +6,14 @@ const zoomRows = new Map();
 const permissionRows = new Map();
 const appLinkRows = new Map();
 const permissionNames = { location: 'Location', microphone: 'Microphone', camera: 'Camera' };
+const tabOptions = {
+  'vertical-tabs': 'tabs.vertical',
+  'trails': 'tabs.trails',
+  'sidebar-cut': 'tabs.sidebarCut',
+  'navigation-buttons': 'tabs.navigationButtons',
+  'address-bar': 'tabs.addressBar',
+  'reload-button': 'tabs.reloadButton',
+};
 let snapshot;
 let refreshController;
 let controlID = 0;
@@ -35,19 +43,35 @@ function zoomOptions(select, level) {
   disabled(select);
 }
 
+// Keep a single confirmation on screen while the user makes successive changes.
+const toast = element('settings-toast');
+const toastLabel = element('status');
+let toastTimer;
+function showSaveToast(saved = true) {
+  if (element('error').textContent) return;
+  clearTimeout(toastTimer);
+  const message = saved ? 'Settings saved' : 'No changes made.';
+  if (toastLabel.textContent !== message) toastLabel.textContent = message;
+  toast.classList.toggle('saved', saved);
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2500);
+}
+function showError(error) {
+  clearTimeout(toastTimer);
+  toast.hidden = true;
+  if (error.code !== 'cancelled') element('error').textContent = error.message;
+}
+
 async function perform(control, operation) {
   if (busy.has(control)) return;
   busy.add(control);
   control.disabled = true;
   control.setAttribute('aria-busy', 'true');
   element('error').textContent = '';
-  element('status').textContent = 'Saving…';
   try {
-    const result = await operation();
-    element('status').textContent = result?.cancelled ? 'No changes made.' : 'Saved.';
+    await operation();
   } catch (error) {
-    if (error.code !== 'cancelled') element('error').textContent = error.message;
-    element('status').textContent = '';
+    showError(error);
   } finally {
     busy.delete(control);
     control.removeAttribute('aria-busy');
@@ -57,7 +81,10 @@ async function perform(control, operation) {
 }
 
 function patch(control, values) {
-  return perform(control, () => settings.patch(values));
+  return perform(control, async () => {
+    await settings.patch(values);
+    showSaveToast();
+  });
 }
 
 function reconcile(container, entries, rows, create, update) {
@@ -137,8 +164,25 @@ function createPermissionRow(origin) {
   return { root, reset, selects, controls: [reset, ...Object.values(selects)] };
 }
 
-// Appearance knobs patch live while dragging. One request is in flight per
-// control and only the newest value waits, so slow saves never queue up.
+// The icon is independent of window presets and Reset Appearance.
+const iconPicker = element('app-icons');
+const iconChoices = ['Classic', 'Koi', 'Aurora', 'Liquid', 'Lotus', 'Breaker', 'Fuji', 'Jade', 'Moonrise', 'Butterfly'].map(name => {
+  const label = node('label');
+  const radio = node('input');
+  radio.type = 'radio';
+  radio.name = 'app-icon';
+  radio.value = name.toLowerCase();
+  const image = node('img');
+  image.src = new URL(`icons/${radio.value}.webp`, import.meta.url);
+  image.alt = '';
+  label.append(radio, image, node('span', name));
+  iconPicker.append(label);
+  radio.addEventListener('change', () => livePatch(iconPicker, { 'appearance.appIcon': radio.value }, true));
+  return radio;
+});
+
+// Keep one request in flight per control and only the newest value waiting,
+// even when dragging a slider or navigating the icon picker with arrow keys.
 const dragging = new Set();
 const live = new Map();
 const appearanceDefaults = {
@@ -189,11 +233,14 @@ function livePatch(control, values, final = false) {
 }
 async function pump(control, state) {
   state.running = true;
-  element('error').textContent = '';
   while (state.pending) {
     const values = state.pending;
     state.pending = null;
-    try { await settings.patch(values); } catch (error) { element('error').textContent = error.message; }
+    element('error').textContent = '';
+    try {
+      await settings.patch(values);
+      if (state.final && !state.pending) showSaveToast();
+    } catch (error) { showError(error); }
   }
   state.running = false;
   if (state.final) {
@@ -204,6 +251,9 @@ async function pump(control, state) {
 }
 
 function renderAppearance(values) {
+  if (!live.has(iconPicker)) {
+    for (const radio of iconChoices) radio.checked = radio.value === values['appearance.appIcon'];
+  }
   for (const [id, [key, format]] of Object.entries(ranges)) {
     if (!dragging.has(element(id))) element(id).value = String(values[key]);
     element(`${id}-value`).textContent = format(Number(element(id).value));
@@ -367,9 +417,9 @@ function render(data) {
   renderAppearance(values);
   if (!busy.has(element('high-refresh-rate'))) element('high-refresh-rate').checked = values['display.highRefreshRate'];
   disabled(element('high-refresh-rate'));
-  for (const [id, key] of [['vertical-tabs', 'tabs.vertical'], ['trails', 'tabs.trails'], ['sidebar-cut', 'tabs.sidebarCut']]) {
+  for (const [id, key] of Object.entries(tabOptions)) {
     if (!busy.has(element(id))) element(id).checked = values[key];
-    disabled(element(id));
+    disabled(element(id), id === 'reload-button' && !values['tabs.addressBar']);
   }
   const adblock = status.adblock;
   if (!busy.has(element('adblock-enabled'))) element('adblock-enabled').checked = values['adblock.enabled'];
@@ -410,12 +460,12 @@ async function refresh() {
     if (controller.signal.aborted) return;
     render(data);
     element('retry').hidden = true;
-    if (element('status').textContent === 'Loading settings…') element('status').textContent = '';
   } catch (error) {
     if (error.code === 'cancelled' || controller.signal.aborted) return;
-    element('error').textContent = error.message;
+    showError(error);
     element('retry').hidden = false;
-    element('status').textContent = '';
+  } finally {
+    if (!controller.signal.aborted) element('loading').hidden = true;
   }
 }
 
@@ -427,13 +477,16 @@ const actions = {
   'profile-reveal': ['profile.reveal', 15000],
 };
 for (const [id, [command, timeout]] of Object.entries(actions)) {
-  element(id).addEventListener('click', () => perform(element(id), () => request('commands.execute', { command }, { timeout })));
+  element(id).addEventListener('click', () => perform(element(id), async () => {
+    const result = await request('commands.execute', { command }, { timeout });
+    if (command === 'downloads.chooseDirectory') showSaveToast(!result.cancelled);
+  }));
 }
 element('default-zoom').addEventListener('change', event => patch(event.target, { 'zoom.default': Number(event.target.value) }));
 element('high-refresh-rate').addEventListener('change', event => patch(event.target, { 'display.highRefreshRate': event.target.checked }));
-element('vertical-tabs').addEventListener('change', event => patch(event.target, { 'tabs.vertical': event.target.checked }));
-element('trails').addEventListener('change', event => patch(event.target, { 'tabs.trails': event.target.checked }));
-element('sidebar-cut').addEventListener('change', event => patch(event.target, { 'tabs.sidebarCut': event.target.checked }));
+for (const [id, key] of Object.entries(tabOptions)) {
+  element(id).addEventListener('change', event => patch(event.target, { [key]: event.target.checked }));
+}
 element('search-engine').addEventListener('change', event => patch(event.target, { 'search.engine': event.target.value }));
 element('search-agent').addEventListener('change', event => patch(event.target, { 'search.agent': event.target.value || null }));
 element('search-default').addEventListener('change', event => patch(event.target, { 'search.default': event.target.value }));

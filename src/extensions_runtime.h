@@ -39,7 +39,7 @@ void *origami_extensions_capture_note(void *manager, void *tabIdentifier);
 // what an earlier call put there: let the tab sound and be recorded too, or
 // stop the recording.
 void origami_extensions_capture_menu(void *manager, void *tabIdentifier, void *menu);
-// extensions.get/install/cancel/setEnabled/remove/options/revealLog only. Prepare is
+// extensions.get/install/cancel/setEnabled/remove/options/allowPermissions/declinePermissions/revealLog only. Prepare is
 // exclusively initiated by native toolbar from the actual selected CWS URL.
 void origami_extensions_request(void *manager, void *method, void *params, void *token, OrigamiExtensionsReply);
 #endif

@@ -15,9 +15,10 @@ pub const Decision = policies.Decision;
 pub const Kind = policies.Kind;
 const max_entries = 1024;
 const max_text = 4096;
-const scalar_keys = 13 + appearance.Key.count;
+const scalar_keys = 13 + std.meta.tags(SidebarControl).len + appearance.Key.count;
 const site_maps = 3; // Zoom, permissions and app links.
 
+pub const SidebarControl = enum { @"tabs.addressBar", @"tabs.navigationButtons", @"tabs.reloadButton" };
 pub const SearchDefault = enum { engine, agent };
 /// One agent and whether it can answer: a harness needs its executable installed.
 pub const AgentStatus = struct { provider: agent.Provider, available: bool };
@@ -33,6 +34,9 @@ pub const Status = struct {
     /// The window's own tab layout, which a private session may inherit.
     vertical_tabs: bool = false,
     trails: bool = false,
+    address_bar: bool = true,
+    navigation_buttons: bool = true,
+    reload_button: bool = true,
     sidebar_cut: bool = false,
     search_engine: Engine = .duckduckgo,
     search_agent: ?agent.Provider = null,
@@ -92,6 +96,9 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
     j.set(values, "tabs.vertical", j.boolean(status.vertical_tabs));
     j.set(values, "tabs.trails", j.boolean(status.trails));
+    j.set(values, "tabs.addressBar", j.boolean(status.address_bar));
+    j.set(values, "tabs.navigationButtons", j.boolean(status.navigation_buttons));
+    j.set(values, "tabs.reloadButton", j.boolean(status.reload_button));
     j.set(values, "tabs.sidebarCut", j.boolean(status.sidebar_cut));
     j.set(values, "search.engine", o.string(@tagName(status.search_engine)));
     j.set(values, "search.agent", if (status.search_agent) |provider| o.string(@tagName(provider)) else j.nullValue());
@@ -171,6 +178,8 @@ pub const Mutation = union(enum) {
     vertical_tabs: Update(bool),
     /// Trails show only in vertical tabs, so turning them on turns those on.
     trails: Update(bool),
+    /// Visibility is remembered even while the corresponding controls are hidden.
+    sidebar_control: struct { key: SidebarControl, value: Update(bool) },
     /// Application-wide, like the sidebar's width.
     sidebar_cut: Update(bool),
     search_engine: ?Engine,
@@ -217,6 +226,7 @@ pub const Changes = struct {
     adblock: bool = false,
     display: bool = false,
     tabs: bool = false,
+    sidebar_controls: std.EnumSet(SidebarControl) = .empty,
     search: bool = false,
     appearance: bool = false,
     downloads: bool = false,
@@ -398,6 +408,11 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .vertical_tabs = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "tabs.trails")) {
             try append(allocator, &list, .{ .trails = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (std.meta.stringToEnum(SidebarControl, name)) |key| {
+            try append(allocator, &list, .{ .sidebar_control = .{
+                .key = key,
+                .value = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) },
+            } });
         } else if (std.mem.eql(u8, name, "tabs.sidebarCut")) {
             try append(allocator, &list, .{ .sidebar_cut = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "search.engine")) {
@@ -427,6 +442,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
         .permission_site => |site| std.mem.eql(u8, site.origin, second.permission_site.origin),
         .link_site => |site| std.mem.eql(u8, site.origin, second.link_site.origin) and std.mem.eql(u8, site.scheme orelse "", second.link_site.scheme orelse ""),
         .permission_default => |permission| permission.kind == second.permission_default.kind,
+        .sidebar_control => |control| control.key == second.sidebar_control.key,
         .appearance => |value| value.key == second.appearance.key,
         else => true,
     };
@@ -569,6 +585,13 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             trails_on = value == .set and value.set;
             changes.tabs = true;
         },
+        .sidebar_control => |control| {
+            try target.setSetting(@tagName(control.key), switch (control.value) {
+                .reset => null,
+                .set => |visible| if (visible) "1" else "0",
+            });
+            changes.sidebar_controls.insert(control.key);
+        },
         .sidebar_cut => |value| {
             try target.setSetting("tabs.sidebarCut", if (value == .set and value.set) "1" else "0");
             changes.appearance = true;
@@ -698,6 +721,7 @@ test "settings mutations revalidate native typed values and reject duplicate tar
         .{ .permission_site = .{ .origin = "https://example.test", .values = .{} } },
         .{ .adblock_enabled = .{ .set = false } },
         .{ .high_refresh_rate = .{ .set = true } },
+        .{ .sidebar_control = .{ .key = .@"tabs.addressBar", .value = .reset } },
         .{ .search_engine = .brave },
         .{ .search_agent = .codex },
         .{ .search_default = .agent },
@@ -997,6 +1021,35 @@ test "settings mutations appearance patches are global canonical and validated" 
     try std.testing.expectError(error.InvalidParameters, apply(regular, regular, .{ .allocator = std.testing.allocator, .operations = &forged }));
 }
 
+test "settings mutations app icon persists across windows and resets to Classic" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    var status = testStatus();
+    status.private = true;
+    try std.testing.expectEqual(appearance.AppIcon.classic, appearance.load(regular).app_icon);
+    for (std.enums.values(appearance.AppIcon)) |icon| {
+        var buffer: [64]u8 = undefined;
+        const patch = try std.fmt.bufPrint(&buffer, "{{\"appearance.appIcon\":\"{s}\"}}", .{@tagName(icon)});
+        const changes = try testApply(private, regular, patch);
+        try std.testing.expect(changes.appearance);
+        status.look = appearance.load(regular);
+        const values = j.get(try snapshot(private, status), "values");
+        try std.testing.expectEqualStrings(@tagName(icon), try j.string(j.get(values, "appearance.appIcon")));
+    }
+    try std.testing.expect(try private.setting("appearance.appIcon") == null);
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"appearance.appIcon\":\"../koi\"}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"appearance.appIcon\":1}"));
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"appearance.appIcon\":null,\"zoom.default\":2}"));
+    try std.testing.expectEqual(status.look.app_icon, appearance.load(regular).app_icon);
+    _ = try testApply(regular, regular, "{\"appearance.appIcon\":null}");
+    try std.testing.expect(try regular.setting("appearance.appIcon") == null);
+    try std.testing.expectEqual(appearance.AppIcon.classic, appearance.load(regular).app_icon);
+}
+
 test "settings mutations choose who answers searches application-wide" {
     const pool = o.pool();
     defer o.release(pool);
@@ -1136,4 +1189,31 @@ test "settings switch vertical tabs and trails per profile, and trails turn on v
     try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.vertical")));
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"tabs.trails\":true,\"adblock.enabled\":false}"));
     try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"tabs.trails\":1}"));
+}
+
+test "settings mutations remember sidebar controls per profile without changing orientation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    const values = j.get(try snapshot(regular, testStatus()), "values");
+    for (std.meta.tags(SidebarControl)) |key| try std.testing.expect(try j.boolValue(j.get(values, @tagName(key))));
+    const changes = try testApply(regular, regular,
+        \\{"tabs.addressBar":false,"tabs.navigationButtons":false,"tabs.reloadButton":true}
+    );
+    try std.testing.expectEqual(@as(usize, 3), changes.sidebar_controls.count());
+    try std.testing.expect(!changes.tabs and !changes.appearance);
+    try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.addressBar")));
+    try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.navigationButtons")));
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.reloadButton")));
+    try std.testing.expect(try regular.setting("tabs.vertical") == null);
+    _ = try testApply(private, regular, "{\"tabs.reloadButton\":false}");
+    try std.testing.expectEqualStrings("0", o.text(try private.setting("tabs.reloadButton")));
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.reloadButton")));
+    _ = try testApply(private, regular, "{\"tabs.reloadButton\":null}");
+    try std.testing.expect(try private.setting("tabs.reloadButton") == null);
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"tabs.addressBar\":true,\"tabs.sidebarCut\":true}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"tabs.navigationButtons\":1}"));
 }

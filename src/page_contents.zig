@@ -46,6 +46,24 @@ fn iconClipPath(loading: bool) o.Id {
     return CGPathCreateWithEllipseInRect(o.rect(inset_, inset_, diameter, diameter), null);
 }
 
+/// Where the name of the site stands in an address: `authority` follows the
+/// scheme, `start` follows any user name, and `end` is where the path begins.
+pub const Site = struct { authority: usize, start: usize, end: usize };
+/// Null for an address that names no website, such as a file or a `data:` page.
+pub fn site(address: []const u8) ?Site {
+    const inner: usize = if (std.ascii.startsWithIgnoreCase(address, "blob:")) 5 else 0;
+    const authority = for ([_][]const u8{ "https://", "http://" }) |scheme| {
+        if (std.ascii.startsWithIgnoreCase(address[inner..], scheme)) break inner + scheme.len;
+    } else return null;
+    const end = std.mem.indexOfAnyPos(u8, address, authority, "/?#") orelse address.len;
+    const start = if (std.mem.lastIndexOfScalar(u8, address[authority..end], '@')) |at| authority + at + 1 else authority;
+    return if (start < end) .{ .authority = authority, .start = start, .end = end } else null;
+}
+fn textWidth(font: o.Id, text: []const u8) f64 {
+    const attributes = o.send(o.cls("NSDictionary"), "dictionaryWithObject:forKey:", o.Id, .{ font, o.string("NSFont") });
+    return @ceil(o.send(o.string(text), "sizeWithAttributes:", o.Size, .{attributes}).width);
+}
+
 pub const Contents = struct {
     root: ui.View, // Borrowed host; the contents never style or replace it.
     icon: o.Id, // Owned by glyph's layer, with a fixed center and anchor.
@@ -72,6 +90,10 @@ pub const Contents = struct {
     /// Room the host keeps at the trailing edge for its own controls.
     reserve: f64 = 0,
     title: ui.Label,
+    /// The room the title has, which `fitAddress` can leave part of unused.
+    title_room: f64 = 0,
+    /// The whole address a popup window shows in place of a title. Owned.
+    address: o.Id = null,
     image: o.Id = null, // Borrowed from picture.contents.
     pub fn init(parent: ui.View, symbol: []const u8) Contents {
         const audio = ui.native.view(n.view("OrigamiDecoration", o.rect(210, 7, 16, 16)));
@@ -261,9 +283,56 @@ pub const Contents = struct {
                 icon.view().setFrame(o.rect((slot_width - size) / 2, (30 - size) / 2, size, size));
             }
         }
-        self.title.view().setFrame(o.rect(title_x, 6, @max(0, right - title_x - trailing - (if (self.marked()) @as(f64, 24) else 0) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
+        self.title_room = @max(0, right - title_x - trailing - (if (self.marked()) @as(f64, 24) else 0) - (if (self.popup_blocked) glyph_size + leading else 0));
+        self.title.view().setFrame(o.rect(title_x, 6, self.title_room, 18));
         self.title.view().setHidden(compact);
-        o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
+        o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title_room + 40, 18)});
+        self.fitAddress();
+    }
+
+    /// Shows a popup window's address where a tab shows its title.
+    pub fn updateAddress(self: *Contents, address: []const u8, image: o.Id, symbol: []const u8) void {
+        if (self.address == null or !std.mem.eql(u8, o.text(self.address), address)) {
+            o.release(self.address);
+            self.address = o.retain(o.string(address));
+        }
+        self.update(address, image, symbol);
+        self.fitAddress();
+    }
+    /// The title cuts a long text at its end, and for an address the cut must
+    /// not fall inside the site's name: what stays of a name such as
+    /// accounts.example.com.more.attacker.test reads as another site's. While
+    /// the name fits, with a sign that the address goes on after it, the whole
+    /// address shows. When it does not, the name shows alone and is cut at its
+    /// start, so that its end is always in view. A user name before the site's
+    /// is left out either way, since it reads as a site's name too.
+    fn fitAddress(self: *Contents) void {
+        if (self.address == null) return;
+        const address = o.text(self.address);
+        // The title fades out towards its end. The name keeps to the part that does not.
+        const solid = @min(self.title_room, 0.85 * (self.title_room + 40));
+        var lead_buffer: [1024]u8 = undefined;
+        var whole_buffer: [4096]u8 = undefined;
+        var text: []const u8 = if (self.popup_notice) "Pop-up Window Blocked" else address;
+        var name_only = false;
+        if (!self.popup_notice) if (site(address)) |found| {
+            const name = address[found.start..found.end];
+            const scheme = address[0..found.authority];
+            const lead = std.fmt.bufPrint(&lead_buffer, "{s}{s}/\u{2026}", .{ scheme, name }) catch "";
+            const whole: ?[]const u8 = if (found.start == found.authority) address else std.fmt.bufPrint(&whole_buffer, "{s}{s}", .{ scheme, address[found.start..] }) catch null;
+            // Four points are the label's own margins.
+            const fits = lead.len > 0 and whole != null and textWidth(o.send(ui.native.id(self.title), "font", o.Id, .{}), lead) + 4 <= solid;
+            name_only = !fits;
+            text = if (fits) whole.? else name;
+        };
+        if (!std.mem.eql(u8, self.title.text(), text)) self.title.setText(text);
+        // NSLineBreakByTruncatingHead is 3, and NSLineBreakByTruncatingTail 4.
+        o.send(ui.native.id(self.title), "setLineBreakMode:", void, .{@as(usize, if (name_only) 3 else 4)});
+        self.title.view().setFrame(o.rect(title_x, 6, if (name_only) solid else self.title_room, 18));
+    }
+    pub fn deinit(self: *Contents) void {
+        o.release(self.address);
+        self.address = null;
     }
 
     pub fn setReserve(self: *Contents, reserve: f64) void {

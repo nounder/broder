@@ -25,6 +25,10 @@ pub const Destination = struct {
     /// For `.ambiguous`, the address the text could also name.
     alternate: Id = null,
     force_search: bool = false,
+    /// The text named a site without a scheme, so the "https://" of its
+    /// address (`url`, or `alternate` when ambiguous) is Origami's choice. If
+    /// the site does not answer it, the user is offered the address over HTTP.
+    assumed: bool = false,
 };
 
 /// Borrowed NSURL, with Foundation's escaping, Unicode and filesystem semantics.
@@ -49,14 +53,19 @@ pub fn interpretWithEngine(input: []const u8, engine: Engine) ?Destination {
         text = o.text(trimmed);
         if (text.len == 0) return null;
     } else switch (classify(text, trimmed, whitespace)) {
-        .navigation => |url| return .{ .url = address.loopback(url), .text = text, .kind = .navigation },
-        .ambiguous => |url| return .{ .url = engine.target().url(trimmed), .text = text, .kind = .ambiguous, .alternate = address.loopback(url) },
+        .navigation => |url| return .{ .url = address.loopback(url), .text = text, .kind = .navigation, .assumed = assumed(text, url) },
+        .ambiguous => |url| return .{ .url = engine.target().url(trimmed), .text = text, .kind = .ambiguous, .alternate = address.loopback(url), .assumed = assumed(text, url) },
         .search => {},
     }
     return .{ .url = engine.target().url(trimmed), .text = text, .kind = .search, .force_search = force_search };
 }
 
 const Interpretation = union(enum) { search, navigation: Id, ambiguous: Id };
+
+/// Text with a scheme of its own says which one the user wants.
+fn assumed(text: []const u8, url: Id) bool {
+    return std.mem.indexOf(u8, text, "://") == null and std.ascii.eqlIgnoreCase(o.text(o.send(url, "scheme", Id, .{})), "https");
+}
 
 fn classify(text: []const u8, trimmed: Id, whitespace: Id) Interpretation {
     inline for (.{ "settings", "history", "extensions" }) |page| {
@@ -145,6 +154,14 @@ test "addressesAndSearch" {
     const components = o.send(o.cls("NSURLComponents"), "componentsWithURL:resolvingAgainstBaseURL:", Id, .{ query, false });
     const items = o.send(components, "queryItems", Id, .{});
     try std.testing.expectEqualStrings("swift & webkit", o.text(o.send(o.send(items, "firstObject", Id, .{}), "value", Id, .{})));
+}
+
+test "only an address typed without a scheme has its https assumed" {
+    const p = o.pool();
+    defer o.release(p);
+    inline for (.{ "example.com", "example.com/path?x=1", "my-site.example:8443/a", "192.168.1.1", "nas.lan" }) |text| try std.testing.expect(interpret(text).?.assumed);
+    // A scheme the user typed is their choice; local names never had https; a search has no address.
+    inline for (.{ "https://example.com", "http://example.com", "localhost:3000", "intranet/", "127.0.0.1:8000", "/tmp/a.html", "about:blank", "origami://settings", "swift webkit", "? example.com" }) |text| try std.testing.expect(!interpret(text).?.assumed);
 }
 
 fn expectSearchFor(destination: Destination, query: []const u8) !void {

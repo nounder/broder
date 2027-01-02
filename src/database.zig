@@ -59,6 +59,8 @@ pub const Query = struct {
 /// Confined to the AppKit main thread. SQL rows borrow statement storage.
 pub const Database = struct {
     handle: *Connection,
+    /// The profile schema this build reads and writes. A newer one is refused.
+    pub const version: i64 = 11;
     pub fn openEphemeral() !Database {
         const db = try open(":memory:");
         errdefer db.deinit();
@@ -76,7 +78,7 @@ pub const Database = struct {
         _ = sqlite3_busy_timeout(self.handle, 2000);
         // Refuse an unsupported profile before changing even its journal mode.
         const observed_version = try self.scalar("PRAGMA user_version", &.{});
-        if (observed_version > 10) return error.NewerProfileVersion;
+        if (observed_version > version) return error.NewerProfileVersion;
         try self.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
         try @import("search_sqlite.zig").register(@ptrCast(self.handle));
         if (observed_version < 8) try self.exec("PRAGMA foreign_keys=OFF");
@@ -84,11 +86,11 @@ pub const Database = struct {
         errdefer self.exec("ROLLBACK") catch {};
         // Another launch may have upgraded while this connection waited for the
         // write lock. Decide which migration to run from the locked version.
-        const version = try self.scalar("PRAGMA user_version", &.{});
-        if (version > 10) return error.NewerProfileVersion;
-        const had_fts = version < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
+        const found = try self.scalar("PRAGMA user_version", &.{});
+        if (found > version) return error.NewerProfileVersion;
+        const had_fts = found < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
         try self.exec(@embedFile("schema.sql"));
-        if (version == 1 and try self.hasColumn("tabs", "zoom")) {
+        if (found == 1 and try self.hasColumn("tabs", "zoom")) {
             {
                 const rows = try self.query("SELECT url, zoom FROM tabs WHERE url IS NOT NULL AND zoom != 1 ORDER BY position", &.{});
                 defer rows.deinit();
@@ -98,14 +100,14 @@ pub const Database = struct {
             }
             try self.exec("ALTER TABLE tabs DROP COLUMN zoom");
         }
-        if (version < 3 and !try self.hasColumn("tab_focus", "last_active_at")) try self.exec("ALTER TABLE tab_focus ADD COLUMN last_active_at REAL NOT NULL DEFAULT 0");
-        if (version < 7 and !try self.hasColumn("closed_tabs", "closed_at")) try self.exec("ALTER TABLE closed_tabs ADD COLUMN closed_at REAL NOT NULL DEFAULT 0");
-        if (version < 9) {
+        if (found < 3 and !try self.hasColumn("tab_focus", "last_active_at")) try self.exec("ALTER TABLE tab_focus ADD COLUMN last_active_at REAL NOT NULL DEFAULT 0");
+        if (found < 7 and !try self.hasColumn("closed_tabs", "closed_at")) try self.exec("ALTER TABLE closed_tabs ADD COLUMN closed_at REAL NOT NULL DEFAULT 0");
+        if (found < 9) {
             inline for (.{ "windows", "closed_windows" }) |table|
                 if (!try self.hasColumn(table, "popup")) try self.exec("ALTER TABLE " ++ table ++ " ADD COLUMN popup INTEGER NOT NULL DEFAULT 0 CHECK(popup IN (0,1))");
         }
-        if (version < 5) try self.exec(@embedFile("remove_fts.sql"));
-        if (version < 8 and !try self.hasColumn("visits", "tab_id")) {
+        if (found < 5) try self.exec(@embedFile("remove_fts.sql"));
+        if (found < 8 and !try self.hasColumn("visits", "tab_id")) {
             // Keep IDs/aliases intact and prevent IDs of deleted visits being reused.
             try self.exec(
                 \\CREATE TABLE visits_v8(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT NOT NULL,title TEXT NOT NULL,visited_at REAL NOT NULL,tab_id TEXT,source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL);
@@ -116,7 +118,7 @@ pub const Database = struct {
                 \\CREATE INDEX visits_palette_latest ON visits(url,visited_at DESC,id DESC);
             );
         }
-        if (version < 10) {
+        if (found < 10) {
             // A tab's source and trail fold were a side table; they are columns of the tab.
             if (!try self.hasColumn("tabs", "source_tab_id")) {
                 try self.exec("ALTER TABLE tabs ADD COLUMN source_tab_id TEXT REFERENCES tabs(id) ON DELETE SET NULL");
@@ -127,16 +129,21 @@ pub const Database = struct {
             inline for (.{ "tabs", "closed_window_tabs" }) |table|
                 if (!try self.hasColumn(table, "collapsed")) try self.exec("ALTER TABLE " ++ table ++ " ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1))");
         }
+        if (found < 11) {
+            // A tab keeps the color the user gave it, closed or not.
+            inline for (.{ "tabs", "closed_tabs", "closed_window_tabs" }) |table|
+                if (!try self.hasColumn(table, "color")) try self.exec("ALTER TABLE " ++ table ++ " ADD COLUMN color TEXT");
+        }
         try self.exec("CREATE INDEX IF NOT EXISTS tabs_by_source ON tabs(source_tab_id); CREATE INDEX IF NOT EXISTS visits_by_tab ON visits(tab_id,id); CREATE INDEX IF NOT EXISTS visits_by_source ON visits(source_visit_id)");
         try self.exec(@embedFile("commands.sql"));
-        if (version < 8) {
+        if (found < 8) {
             // Rebuilding visits temporarily disables FK enforcement. Validate all
             // references before advancing the version or committing any changes.
             const violations = try self.query("PRAGMA foreign_key_check", &.{});
             defer violations.deinit();
             if (try violations.next()) return error.InvalidProfileReferences;
         }
-        try self.exec("PRAGMA user_version=10; COMMIT; PRAGMA foreign_keys=ON");
+        try self.exec(std.fmt.comptimePrint("PRAGMA user_version={d}; COMMIT; PRAGMA foreign_keys=ON", .{version}));
         // Space reclamation is optional: a failure after a successful migration
         // must not prevent the user's upgraded browser from starting.
         if (had_fts) self.exec("VACUUM") catch {};
@@ -253,7 +260,7 @@ test "on-disk persistence across connections version-one migration and newer-pro
         try std.testing.expectEqual(@as(f64, 1.4), rows.real(1));
         try std.testing.expect(!try migrated.hasColumn("tabs", "zoom"));
         try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE origami_matches('legacy',title,url)", &.{}));
-        try migrated.exec("PRAGMA user_version=11");
+        try migrated.exec(std.fmt.comptimePrint("PRAGMA user_version={d}", .{Database.version + 1}));
     }
     try std.testing.expectError(error.NewerProfileVersion, Database.open(z));
 }
@@ -274,7 +281,7 @@ test "version-eight migration preserves windows and adds popup presentation" {
     }
     const migrated = try Database.open(z);
     defer migrated.deinit();
-    try std.testing.expectEqual(@as(i64, 10), try migrated.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(Database.version, try migrated.scalar("PRAGMA user_version", &.{}));
     try std.testing.expectEqualStrings("saved-frame", o.text(try migrated.string("SELECT frame FROM windows WHERE id='saved'", &.{})));
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT popup FROM windows WHERE id='saved'", &.{}));
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT popup FROM closed_windows WHERE sequence=12", &.{}));
@@ -309,6 +316,18 @@ test "version-ten migration moves tab sources into the tabs they belong to" {
     try db.exec("DELETE FROM tabs WHERE id='page'");
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT source_tab_id IS NULL FROM tabs WHERE id='empty'", &.{}));
     try std.testing.expectEqualStrings("ok", o.text(try db.string("PRAGMA integrity_check", &.{})));
+}
+
+test "version-eleven migration lets live and closed tabs keep a color" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const fixture = try UpgradeFixture.init();
+    defer fixture.deinit();
+    inline for (.{ "tabs", "closed_tabs" }) |table| try std.testing.expect(!try fixture.db.hasColumn(table, "color"));
+    const db = try Database.open(fixture.path);
+    defer db.deinit();
+    inline for (.{ "tabs", "closed_tabs", "closed_window_tabs" }) |table| try std.testing.expect(try db.hasColumn(table, "color"));
+    try std.testing.expectEqual(@as(i64, 3), try db.scalar("SELECT count(*) FROM tabs WHERE color IS NULL", &.{}));
 }
 
 test "binary values distinguish empty blobs null and embedded NUL text" {
@@ -364,7 +383,7 @@ test "original Origami version-three profile preserves every persisted table" {
     }
     const migrated = try Database.open(z);
     defer migrated.deinit();
-    try std.testing.expectEqual(@as(i64, 10), try migrated.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(Database.version, try migrated.scalar("PRAGMA user_version", &.{}));
     try migrated.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(original) }});
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT id,url,title,visited_at FROM main.visits EXCEPT SELECT * FROM previous.visits)", &.{}));
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM previous.visits EXCEPT SELECT id,url,title,visited_at FROM main.visits)", &.{}));
@@ -422,7 +441,7 @@ test "version-four FTS migration preserves history and reclaims index pages" {
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 10), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(Database.version, try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE origami_matches('cafe',title,url)", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE '%_search%'", &.{}));
@@ -480,7 +499,7 @@ test "version-seven visit migration preserves IDs aliases and adds event foreign
     }
     const db = try Database.open(path);
     defer db.deinit();
-    try std.testing.expectEqual(@as(i64, 10), try db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(Database.version, try db.scalar("PRAGMA user_version", &.{}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("PRAGMA foreign_keys", &.{}));
     try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT visit_id FROM visit_links", &.{}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND visited_at=12.5 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
@@ -559,7 +578,7 @@ test "upgrade preserves the complete saved profile across repeated launches" {
         defer upgraded.deinit();
         try upgraded.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(snapshot) }});
         inline for (.{ "settings", "windows", "tabs", "tab_focus", "closed_tabs", "closed_windows", "closed_window_tabs", "visit_links", "permission_sites", "permission_overrides", "downloads", "filters", "site_zoom", "link_preferences", "commands" }) |table| {
-            const columns = if (comptime std.mem.eql(u8, table, "windows")) "id,position,selected_tab_id,frame" else if (comptime std.mem.eql(u8, table, "closed_windows")) "sequence,frame,selected_tab_id,closed_at" else if (comptime std.mem.eql(u8, table, "tabs")) "id,window_id,position,kind,url,title" else if (comptime std.mem.eql(u8, table, "closed_window_tabs")) "window_sequence,id,position,kind,url,title,source_tab_id" else "*";
+            const columns = if (comptime std.mem.eql(u8, table, "windows")) "id,position,selected_tab_id,frame" else if (comptime std.mem.eql(u8, table, "closed_windows")) "sequence,frame,selected_tab_id,closed_at" else if (comptime std.mem.eql(u8, table, "tabs")) "id,window_id,position,kind,url,title" else if (comptime std.mem.eql(u8, table, "closed_tabs")) "sequence,kind,url,title,closed_at" else if (comptime std.mem.eql(u8, table, "closed_window_tabs")) "window_sequence,id,position,kind,url,title,source_tab_id" else "*";
             try std.testing.expectEqual(@as(i64, 0), try upgraded.scalar("SELECT count(*) FROM (SELECT " ++ columns ++ " FROM main." ++ table ++ " EXCEPT SELECT * FROM previous." ++ table ++ ")", &.{}));
             try std.testing.expectEqual(@as(i64, 0), try upgraded.scalar("SELECT count(*) FROM (SELECT * FROM previous." ++ table ++ " EXCEPT SELECT " ++ columns ++ " FROM main." ++ table ++ ")", &.{}));
         }
@@ -597,7 +616,7 @@ test "upgrade failure rolls back the schema version and data and can be retried"
     try fixture.db.exec("DROP TRIGGER reject_upgrade");
     const retry = try Database.open(fixture.path);
     defer retry.deinit();
-    try std.testing.expectEqual(@as(i64, 10), try retry.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(Database.version, try retry.scalar("PRAGMA user_version", &.{}));
     try std.testing.expectEqual(@as(i64, 42), try retry.scalar("SELECT id FROM visits", &.{}));
 }
 
@@ -610,9 +629,9 @@ test "upgrade refuses invalid references before commit and leaves future profile
     try std.testing.expectError(error.InvalidProfileReferences, Database.open(fixture.path));
     try std.testing.expectEqual(@as(i64, 7), try fixture.db.scalar("PRAGMA user_version", &.{}));
     try std.testing.expect(!try fixture.db.hasColumn("visits", "tab_id"));
-    try fixture.db.exec("DELETE FROM visit_links WHERE visit_id=999; PRAGMA user_version=11; PRAGMA journal_mode=DELETE");
+    try fixture.db.exec(std.fmt.comptimePrint("DELETE FROM visit_links WHERE visit_id=999; PRAGMA user_version={d}; PRAGMA journal_mode=DELETE", .{Database.version + 1}));
     try std.testing.expectError(error.NewerProfileVersion, Database.open(fixture.path));
     try std.testing.expectEqualStrings("delete", o.text(try fixture.db.string("PRAGMA journal_mode", &.{})));
-    try std.testing.expectEqual(@as(i64, 11), try fixture.db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(Database.version + 1, try fixture.db.scalar("PRAGMA user_version", &.{}));
     try std.testing.expectEqual(@as(i64, 0), try fixture.db.scalar("SELECT count(*) FROM sqlite_master WHERE name='visit_events'", &.{}));
 }

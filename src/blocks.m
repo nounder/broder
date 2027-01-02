@@ -134,3 +134,7 @@ void origami_evaluate(void *web, void *script, void *context, void (*done)(void 
         done(context, (__bridge void *)result, (__bridge void *)error);
     }];
 }
+void origami_icon_links(WKWebView *web, NSString *script, void *context, void (*done)(void *, void *)) {
+    [web callAsyncJavaScript:script arguments:@{} inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+           completionHandler:^(id result, NSError *error) { done(context, (__bridge void *)result); }];
+}

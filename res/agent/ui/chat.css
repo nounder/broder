@@ -97,6 +97,14 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1
   /* Measured in container units: a percentage inside the shrink-wrapped link has nothing to resolve against. */
   .image img { display: block; max-width: 100cqi; max-height: 20rem; height: auto; object-fit: contain; }
   .image:only-child img { max-height: 26rem; }
+  /* An image waits to be asked for: loading it tells its site the address (see markdown.js). */
+  .image-offer {
+    display: inline-flex; align-items: baseline; gap: .5rem; max-width: 100%; margin: .2rem .35rem .2rem 0; padding: .3rem .75rem;
+    border: 1px solid var(--line); border-radius: .75rem; background: var(--inset); color: var(--accent);
+    font: inherit; font-size: .9375em; white-space: nowrap; cursor: pointer;
+    &:hover { background: color-mix(in srgb, var(--text) 9%, var(--inset)); }
+    .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  }
   :not(pre) > code { padding: .12em .35em; border-radius: .35em; background: var(--inset); }
 }
 .code {

@@ -50,6 +50,7 @@ fn asset(key: o.Id) callconv(.c) o.Id {
     inline for (entries) |entry| {
         if (@import("std").mem.eql(u8, value, entry[0])) return o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ entry[1].ptr, entry[1].len });
     }
+    if (@import("app_icons").preview(value)) |bytes| return o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ bytes.ptr, bytes.len });
     return null;
 }
 extern "c" fn origami_test_internal_host() bool;

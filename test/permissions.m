@@ -60,6 +60,42 @@ void origami_test_permission_call(void *webValue, void *urlValue, void *nameValu
     }
 }
 
+// A frame as the delegate reads one when a page shows a message: its origin,
+// its address and whether it is the page's main frame.
+@interface OrigamiTestMessageFrame : NSObject
+@property(strong) OrigamiTestPermissionOrigin *securityOrigin;
+@property(strong) NSURLRequest *request;
+@property(getter=isMainFrame) BOOL mainFrame;
+@end
+@implementation OrigamiTestMessageFrame
+@end
+
+// Shows a page's alert (0), confirm (1) or prompt (2) from a frame at `url`.
+// `done` gets whether it was accepted; an alert reports 0 either way.
+void origami_test_message_call(void *webValue, void *urlValue, bool mainFrame, NSInteger kind,
+    void *context, void (*done)(void *, long)) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    NSURL *url = (__bridge NSURL *)urlValue;
+    OrigamiTestPermissionOrigin *origin = [OrigamiTestPermissionOrigin new];
+    origin.protocol = url.scheme;
+    origin.host = url.host;
+    origin.port = url.port.integerValue;
+    OrigamiTestMessageFrame *frame = [OrigamiTestMessageFrame new];
+    frame.securityOrigin = origin;
+    frame.request = [NSURLRequest requestWithURL:url];
+    frame.mainFrame = mainFrame;
+    if (kind == 0) {
+        [web.UIDelegate webView:web runJavaScriptAlertPanelWithMessage:@"Message" initiatedByFrame:(id)frame
+            completionHandler:^{ done(context, 0); }];
+    } else if (kind == 1) {
+        [web.UIDelegate webView:web runJavaScriptConfirmPanelWithMessage:@"Message" initiatedByFrame:(id)frame
+            completionHandler:^(BOOL accepted) { done(context, accepted); }];
+    } else {
+        [web.UIDelegate webView:web runJavaScriptTextInputPanelWithPrompt:@"Message" defaultText:@"" initiatedByFrame:(id)frame
+            completionHandler:^(NSString *text) { done(context, text != nil); }];
+    }
+}
+
 // Replace only the hardware boundary. WebKit must use the production provider
 // installed by configureWeb; this test must never install a WebKit provider.
 static NSInteger locationMode;

@@ -62,6 +62,14 @@ pub fn secure(value: Id) bool {
     return host.len > 0 and (std.ascii.eqlIgnoreCase(scheme, "https") or (std.ascii.eqlIgnoreCase(scheme, "http") and
         (std.mem.eql(u8, host, "localhost") or std.mem.endsWith(u8, host, ".localhost") or std.mem.eql(u8, host, "127.0.0.1") or std.mem.eql(u8, host, "::1"))));
 }
+/// The page travels without encryption between this Mac and another computer,
+/// so anyone on the way can read or change it. A server on this Mac is not
+/// marked, whichever of its own addresses it answers on.
+pub fn unencrypted(value: Id) bool {
+    if (!std.ascii.eqlIgnoreCase(o.text(o.send(value, "scheme", Id, .{})), "http") or secure(value)) return false;
+    const ip = std.Io.net.Ip4Address.parse(o.text(o.send(value, "host", Id, .{})), 0) catch return true;
+    return ip.bytes[0] != 127;
+}
 
 test "loopback rewrites only unspecified http hosts" {
     const p = o.pool();
@@ -81,4 +89,7 @@ test "origins normalize ports case and IPv6; insecure origins stay denied" {
     try std.testing.expect(secure(url("http://sub.localhost")));
     try std.testing.expect(!secure(url("http://example.com")));
     try std.testing.expect(origin(url("file:///tmp/a")) == null);
+    // Only HTTP to another computer is marked: a file or this Mac's own server is not.
+    for ([_][]const u8{ "http://example.com/a", "HTTP://Example.com", "http://192.168.1.1/", "http://nas.lan:8080/" }) |text| try std.testing.expect(unencrypted(url(text)));
+    for ([_][]const u8{ "https://example.com/", "http://localhost:3000/", "http://app.localhost/", "http://127.0.0.1:8000/", "http://127.0.0.2/", "http://[::1]/", "file:///tmp/a", "about:blank", "data:text/html,a" }) |text| try std.testing.expect(!unencrypted(url(text)));
 }

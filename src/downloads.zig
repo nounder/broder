@@ -23,6 +23,18 @@ pub fn discard(download: Id) void {
     if (download != null) origami_download_cancel(download, null, ignoredCancellation);
 }
 fn ignoredCancellation(_: ?*anyopaque, _: Id) callconv(.c) void {}
+extern "c" var NSURLQuarantinePropertiesKey: Id;
+extern "c" var kLSQuarantineTypeKey: Id;
+extern "c" var kLSQuarantineTypeWebDownload: Id;
+/// Marks a file Origami wrote itself as a download from the web, so macOS
+/// checks it before opening it, as it does the downloads WebKit writes. The
+/// mark leaves out the address, which macOS would keep in a list of its own,
+/// outside the profile and after a private window has closed. A volume that
+/// cannot hold the mark keeps the file without it.
+fn quarantine(file: Id) void {
+    const record = o.send(o.cls("NSDictionary"), "dictionaryWithObject:forKey:", Id, .{ kLSQuarantineTypeWebDownload, kLSQuarantineTypeKey });
+    _ = o.send(file, "setResourceValue:forKey:error:", bool, .{ record, NSURLQuarantinePropertiesKey, @as(Id, null) });
+}
 pub const Manager = struct {
     db: sql.Database,
     delegate: Id,
@@ -94,6 +106,7 @@ pub const Manager = struct {
             self.notify();
             return error.DownloadWriteFailed;
         }
+        quarantine(chosen);
         try self.db.execute("UPDATE downloads SET status='completed',fraction=1 WHERE id=?", &.{value(id)});
         self.notify();
     }

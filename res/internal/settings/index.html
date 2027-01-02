@@ -12,7 +12,7 @@
   <header><h1>Settings</h1><p id="scope" class="scope">Your browsing preferences.</p></header>
   <label class="search" for="search">Search settings<input id="search" type="search" placeholder="Name, description or website" autocomplete="off" spellcheck="false" maxlength="256"></label>
   <p id="error" class="error notice" role="alert"></p>
-  <p id="status" class="secondary notice" role="status" aria-live="polite" aria-atomic="true">Loading settings…</p>
+  <p id="loading" class="secondary notice" role="status">Loading settings…</p>
   <button id="retry" type="button" hidden>Try Again</button>
   <p id="search-empty" class="secondary notice" role="status"></p>
   <div id="settings" hidden>
@@ -47,6 +47,13 @@
         <p class="hint">Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.</p>
       </div>
       <div id="site-zoom"></div>
+    </section>
+    <section class="section" aria-labelledby="app-icon-heading">
+      <h2 id="app-icon-heading">App Icon</h2>
+      <div class="setting">
+        <div id="app-icons" class="app-icons" role="radiogroup" aria-labelledby="app-icon-heading" aria-describedby="app-icon-hint"></div>
+        <p id="app-icon-hint" class="hint">The Dock shows your choice while Origami is open, including in private windows. Finder uses Classic.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="appearance-heading">
       <h2 id="appearance-heading">Appearance</h2>
@@ -83,11 +90,22 @@
       <div class="setting">
         <div class="row"><label><input type="checkbox" id="trails">Trails</label></div>
         <p class="hint">Indent a tab under the tab it was opened from, so you can fold away everything one tab led to. Trails show in the sidebar, so turning them on also turns on vertical tabs.</p>
-        <p class="hint">Also in the menu when you right-click the tabs.</p>
+        <p class="hint">Also in the menu when you right-click the space around the tabs.</p>
       </div>
       <div class="setting">
         <div class="row"><label><input type="checkbox" id="sidebar-cut">Cut unused sidebar space</label></div>
         <p class="hint">With vertical tabs, end the sidebar below the last tab, so whatever is behind the window shows through the rest of it. Applies to all windows, including private windows.</p>
+      </div>
+      <div class="group" role="group" aria-labelledby="navigation-controls-heading">
+        <h3 class="subheading" id="navigation-controls-heading">Navigation controls</h3>
+        <div class="setting">
+          <div class="row">
+            <label><input type="checkbox" id="navigation-buttons">Back and Forward</label>
+            <label><input type="checkbox" id="address-bar">Address bar</label>
+            <label><input type="checkbox" id="reload-button" aria-describedby="navigation-controls-hint">Reload button</label>
+          </div>
+          <p class="hint" id="navigation-controls-hint">These controls appear before horizontal tabs and above vertical tabs. Reload sits inside the address bar. You can also right-click the space around the tabs, or beside these controls, to show or hide them.</p>
+        </div>
       </div>
     </section>
     <section class="section" aria-labelledby="display-heading">
@@ -140,5 +158,14 @@
     </section>
   </div>
 </main>
+<div role="status" aria-live="polite" aria-atomic="true">
+  <div id="settings-toast" hidden>
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <circle cx="10" cy="10" r="10"/>
+      <path d="m5.75 10 2.85 2.85 5.8-6" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span id="status"></span>
+  </div>
+</div>
 </body>
 </html>

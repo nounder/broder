@@ -70,7 +70,7 @@ static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
 
 void *origami_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
     WKWebView *view = (__bridge WKWebView *)web;
-    NSArray *keys = @[@"URL", @"title", @"loading", @"fullscreenState"];
+    NSArray *keys = @[@"URL", @"title", @"loading", @"canGoBack", @"canGoForward", @"fullscreenState"];
     // WebKit's native audible state includes subframes and Web Audio. Its KVO
     // notification uses the getter name, not the _playingAudio property name.
     if ([view respondsToSelector:NSSelectorFromString(@"_isPlayingAudio")])

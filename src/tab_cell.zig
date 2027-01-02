@@ -12,6 +12,7 @@ pub const HoverObserver = fn (?*anyopaque, o.Id, bool) callconv(.c) void;
 const motion = @import("tab_animation.zig");
 const strip = @import("tab_strip.zig");
 const trails = @import("tab_trails.zig");
+const colors = @import("tab_colors.zig");
 const page_contents = @import("page_contents.zig");
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 
@@ -51,6 +52,12 @@ const control_margin: f64 = 4;
 /// Narrower tabs have no room for close beside the favicon and marks: close
 /// takes the favicon's place.
 pub const trailing_close_width: f64 = 76;
+
+/// A vertical tint reaches this far past the rows it lies behind, so a
+/// selected tab's capsule sits inside it.
+pub const tint_margin: f64 = 2;
+/// How much of its trail's color a tab's glass takes.
+const capsule_strength: f64 = 0.45;
 
 /// What the fold control of a trail shows, if anything.
 pub const Fold = enum { none, open, folded };
@@ -96,6 +103,12 @@ pub const Cell = struct {
     fold: Fold = .none,
     /// Shown again after a fold hid it: it appears in place instead of sliding.
     revealing: bool = false,
+    /// Lies behind the tab and its trail while the tab has a color.
+    tint: o.Id = null,
+    tint_color: ?colors.Color = null,
+    tint_radius: f64 = 0,
+    /// The color of the trail the tab is in, once the glass has been told.
+    capsule: ??colors.Color = null,
     pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, comptime toggle: anytype, symbol: []const u8) Cell {
         const style = configuredStyle();
         const root = ui.native.view(n.view("OrigamiUIHoverHost", o.rect(0, 5, 234, 30)));
@@ -128,10 +141,59 @@ pub const Cell = struct {
             self.glass = null;
         } else if (self.glass == null) {
             self.glass = n.glassBackdrop(ui.native.id(self.root), n.bounds(ui.native.id(self.root)), 15);
+            // New glass has no tint yet.
+            self.capsule = null;
         }
         o.send(ui.native.id(self.button), "setGlass:", void, .{self.glass});
         self.style = style;
         if (self.selected) |selected| self.applySelection(selected);
+    }
+    /// The glass of the capsule takes the color of the trail the tab is in.
+    /// Without one it keeps `plain`: no tint, or a private window's.
+    pub fn setCapsuleColor(self: *Cell, color: ?colors.Color, plain: o.Id) void {
+        if (self.glass == null) return;
+        if (self.capsule) |told| if (told == color) return;
+        self.capsule = color;
+        o.send(self.glass, "setTintColor:", void, .{if (color) |value| n.alpha(value.native(), capsule_strength) else plain});
+    }
+    /// Lays the tint of a colored tab behind `target`, the tab and the rows
+    /// of its trail, or takes the tint away. Tints stack in tab order, so one
+    /// inside a colored trail lies above `under`, that of the trail around it.
+    /// A tint new to a strip already on screen fades in when `appear` is set.
+    pub fn layoutTint(self: *Cell, color: ?colors.Color, target: o.Rect, radius: f64, under: o.Id, animate: bool, appear: bool) void {
+        const value = color orelse {
+            if (self.tint == null) return;
+            n.remove(self.tint);
+            self.tint = null;
+            self.tint_color = null;
+            self.tint_radius = 0;
+            return;
+        };
+        const parent = o.send(ui.native.id(self.root), "superview", o.Id, .{});
+        const fresh = self.tint == null;
+        if (fresh) {
+            self.tint = n.view("OrigamiTabTint", target);
+            o.send(self.tint, "setWantsLayer:", void, .{true});
+            o.send(parent, "addSubview:positioned:relativeTo:", void, .{ self.tint, @as(isize, if (under == null) -1 else 1), under });
+            o.release(self.tint);
+        } else if (under != null) {
+            const views = o.send(parent, "subviews", o.Id, .{});
+            if (o.send(views, "indexOfObjectIdenticalTo:", usize, .{self.tint}) < o.send(views, "indexOfObjectIdenticalTo:", usize, .{under}))
+                o.send(parent, "addSubview:positioned:relativeTo:", void, .{ self.tint, @as(isize, 1), under });
+        }
+        if (self.tint_color != value) {
+            self.tint_color = value;
+            o.send(self.tint, "setColor:", void, .{value.native()});
+        }
+        const layer = o.send(self.tint, "layer", o.Id, .{});
+        if (self.tint_radius != radius) {
+            self.tint_radius = radius;
+            o.send(layer, "setCornerRadius:", void, .{radius});
+        }
+        if (fresh) {
+            // A color just picked fades in where it is; nothing slides there.
+            if (appear and motion.enabled()) motion.scalar(layer, "opacity", "origami.tint-appear", 0, 1, 0.18, 0);
+        } else if (!std.meta.eql(o.send(self.tint, "frame", o.Rect, .{}), target)) motion.frame(self.tint, target, animate);
     }
 
     fn applySelection(self: *Cell, selected: bool) void {
@@ -180,13 +242,18 @@ pub const Cell = struct {
     }
     pub fn remove(self: *Cell) void {
         origami_ui_hover_observe(ui.native.id(self.root), null, null);
+        n.remove(self.tint);
+        self.tint = null;
         self.root.remove();
     }
-    pub fn layout(self: *Cell, geometry: strip.Layout, animate: bool) void {
-        const position = geometry.x(self.drag_index orelse self.row orelse return);
+    /// Where the tab belongs in the strip; nowhere while a fold hides it.
+    pub fn place(self: Cell, geometry: strip.Layout) ?o.Rect {
+        const position = geometry.x(self.drag_index orelse self.row orelse return null);
         const indent = if (geometry.vertical) trails.indentation(self.depth) else 0;
-        const target = o.rect(if (geometry.vertical) strip.inset + indent else position, if (geometry.vertical) position else 5, @max(0, geometry.width - indent), 30);
-        self.layoutFrame(target, animate);
+        return o.rect(if (geometry.vertical) strip.inset + indent else position, if (geometry.vertical) position else 5, @max(0, geometry.width - indent), 30);
+    }
+    pub fn layout(self: *Cell, geometry: strip.Layout, animate: bool) void {
+        self.layoutFrame(self.place(geometry) orelse return, animate);
     }
     /// A folded trail hides the tabs in it.
     pub fn setVisible(self: *Cell, visible: bool) void {
@@ -272,12 +339,11 @@ pub const Cell = struct {
     pub fn update(self: *Cell, index: usize, title: []const u8, selected: bool, image: o.Id, symbol: []const u8) void {
         if (self.index != index) {
             self.index = index;
+            // Only the buttons use the tab index. Menu actions identify the
+            // tab by ID and sidebar items use their tags for preferences.
             o.send(ui.native.id(self.button), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.close), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.trail), "setTag:", void, .{@as(isize, @intCast(index))});
-            const menu = o.send(ui.native.id(self.button), "menu", o.Id, .{});
-            const items = o.send(menu, "itemArray", o.Id, .{});
-            for (0..o.send(items, "count", usize, .{})) |i| o.send(o.send(items, "objectAtIndex:", o.Id, .{i}), "setTag:", void, .{@as(isize, @intCast(index))});
         }
         const title_changed = !std.mem.eql(u8, self.contents.title.text(), title);
         const image_changed = self.contents.image != image;

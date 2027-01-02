@@ -61,3 +61,8 @@ bundle before publishing it because the destination can change outside the
 cache. Internal pages and agent assets are embedded in the executable and
 copied into `Contents/Resources/` before signing. Both the standalone binary
 and the app can load these assets independently of the working directory.
+
+Classic is the signed bundle icon. The app loads the selected
+[alternate Dock icon](../res/icons) from `Contents/Resources/AppIcons/`.
+The standalone executable embeds the alternates so it can run on its own.
+Both builds embed the small [Settings previews](../res/internal/settings/icons).

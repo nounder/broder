@@ -26,7 +26,7 @@ const extensionReply = app.extensionReply;
 const pageForKind = app.pageForKind;
 const notifyInternal = app.notifyInternal;
 const highRefreshRate = app.highRefreshRate;
-const startAgent = app.startAgent;
+const agentChanged = app.agentChanged;
 const report = app.report;
 const forWeb = app.forWeb;
 const blockerChanged = app.blockerChanged;
@@ -51,6 +51,9 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .high_refresh_rate = highRefreshRate(),
         .vertical_tabs = w.vertical_tabs,
         .trails = w.trails,
+        .address_bar = w.address_bar,
+        .navigation_buttons = w.navigation_buttons,
+        .reload_button = w.reload_button,
         .sidebar_cut = app.sidebar_cut,
         .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
@@ -64,8 +67,14 @@ pub fn settingsSnapshot(w: *Window) !Id {
     });
 }
 fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) void {
+    const sidebar_changed = changes.sidebar_controls.count() != 0;
     for (app.windows.items) |w| {
         if (w.closed or w.store.db.handle != db.handle) continue;
+        if (sidebar_changed) {
+            app.loadSidebarControls(w, changes.sidebar_controls) catch |err| report(err);
+            // An orientation change below already lays out all affected windows.
+            if (!changes.tabs) w.layout();
+        }
         for (w.tabs.items) |tab| {
             if (tab.kind != .web or tab.web == null) continue;
             if (changes.zoom) send(tab.web, "setPageZoom:", void, .{model.zoom(db, a.url(o.text(tab.url))) catch 1});
@@ -77,13 +86,13 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
     if (changes.search) {
-        startAgent();
+        agentChanged();
         for (app.windows.items) |w| {
             if (!w.closed and w.input != null) w.search() catch |err| report(err);
         }
     }
     if (changes.display or changes.appearance or changes.search) notifyInternal(.settings, null);
-    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links or changes.tabs) notifyInternal(.settings, db);
+    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links or changes.tabs or sidebar_changed) notifyInternal(.settings, db);
 }
 pub fn patchSettings(w: *Window, params: Id) !void {
     var patch = try settings_service.parsePatch(alloc, params);

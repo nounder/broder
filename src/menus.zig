@@ -3,9 +3,12 @@
 const app = @import("app.zig");
 const std = @import("std");
 const o = @import("objc.zig");
+const j = @import("internal_json.zig");
+const internal_requests = @import("internal_requests.zig");
 const ui = @import("ui.zig");
 const web_inspector = @import("web_inspector.zig");
 const bookmarks_service = @import("bookmarks_service.zig");
+const tab_colors = @import("tab_colors.zig");
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -28,6 +31,11 @@ const perform = app.perform;
 
 extern "c" fn origami_extensions_tab_menu(Id, Id) Id;
 extern "c" fn origami_extensions_capture_menu(Id, Id, Id) void;
+extern "c" fn origami_tab_color_row(Id, Id, Id) Id;
+/// Marks the row of swatches in a tab's menu.
+pub const tab_color_item = "OrigamiTabColor";
+/// Marks what extensions add to a tab's menu, which changes with the tab.
+const tab_extensions_item = "OrigamiTabExtensions";
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 var proposed_menu_owner_key: u8 = 0;
 extern "c" fn origami_context_menu_done(Id, Id) void;
@@ -39,6 +47,10 @@ pub fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []cons
     send(menu, "addItem:", void, .{item});
     o.release(item);
     return item;
+}
+
+pub fn separator(menu: Id) void {
+    send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
 }
 
 pub fn tabMenuTitle(tab: *Tab) Id {
@@ -70,13 +82,13 @@ pub fn selectMenuWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     presentWindow(w.native);
 }
 
-pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
+pub fn menuNeedsUpdate(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
     const title = send(menu, "title", Id, .{});
     if (eqText(title, "Tabs")) {
         while (send(menu, "numberOfItems", usize, .{}) > 2) send(menu, "removeItemAtIndex:", void, .{@as(usize, 2)});
         const w = active() orelse return;
         if (w.popup) return;
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        separator(menu);
         for (w.tabs.items, 0..) |tab, i| {
             var key: [1]u8 = .{if (i < 8) @intCast('1' + i) else '9'};
             const numbered = i < 8 or i == w.tabs.items.len - 1;
@@ -88,7 +100,7 @@ pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
     }
     if (eqText(title, "Window")) {
         while (send(menu, "numberOfItems", usize, .{}) > 3) send(menu, "removeItemAtIndex:", void, .{@as(usize, 3)});
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        separator(menu);
         for (app.windows.items) |w| {
             if (w.closed) continue;
             w.updateWindowTitle();
@@ -98,30 +110,63 @@ pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
         }
         return;
     }
-    extensionTabMenu(self, selector, menu);
-}
-
-fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
-    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
-    const w = tabBarMenuWindow(toggle) orelse return;
-    send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
-    send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
-    const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
-    send(item, "setSubmenu:", void, .{@as(Id, null)});
-    send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
-    for (w.tabs.items) |tab| {
-        const cell = tab.cell orelse continue;
-        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu) continue;
-        // A recording silences private tabs too, and any tab can stop it.
-        origami_extensions_capture_menu(app.extension_manager, tab.id, menu);
-        if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
-        const extensions = origami_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
-        defer o.release(extensions);
-        if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
-        send(item, "setAction:", void, .{@as(?o.Sel, null)});
-        send(item, "setSubmenu:", void, .{extensions});
+    if (send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")})) |toggle| {
+        const w = tabBarMenuWindow(toggle) orelse return;
+        send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+        send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
+        updateSidebarMenu(menu, w);
         return;
     }
+    for (app.windows.items) |w| {
+        if (w.closed) continue;
+        for (w.tabs.items) |tab| {
+            const cell = tab.cell orelse continue;
+            if (send(ui.native.id(cell.button), "menu", Id, .{}) == menu) return updateTabMenu(menu, w, tab);
+        }
+    }
+}
+
+/// A tab's menu holds what concerns that tab alone. The bar has its own, for
+/// the layout of the tabs and the controls beside them.
+fn updateTabMenu(menu: Id, w: *Window, tab: *Tab) void {
+    // A recording silences private tabs too, and any tab can stop it.
+    origami_extensions_capture_menu(app.extension_manager, tab.id, menu);
+    var index = send(menu, "numberOfItems", usize, .{});
+    while (index > 0) {
+        index -= 1;
+        const item = send(menu, "itemAtIndex:", Id, .{index});
+        const identifier = send(item, "identifier", Id, .{});
+        if (eqText(identifier, tab_color_item)) send(send(item, "view", Id, .{}), "setChosen:", void, .{tab_colors.choice(tab.color)});
+        if (eqText(identifier, tab_extensions_item)) send(menu, "removeItemAtIndex:", void, .{index});
+    }
+    if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
+    const extensions = origami_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
+    defer o.release(extensions);
+    if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
+    // Only what extensions offer for this tab. Their page opens from the bar.
+    const divider = send(o.cls("NSMenuItem"), "separatorItem", Id, .{});
+    send(divider, "setIdentifier:", void, .{str(tab_extensions_item)});
+    send(menu, "addItem:", void, .{divider});
+    const item = menuItem(menu, "Extensions", null, "", 0, 0);
+    send(item, "setIdentifier:", void, .{str(tab_extensions_item)});
+    send(item, "setSubmenu:", void, .{extensions});
+}
+
+/// The row of swatches that gives the tab a color, or takes it away.
+pub fn addTabColorRow(menu: Id, tab: Id) void {
+    var natives: [tab_colors.all.len]Id = undefined;
+    var titles: [tab_colors.all.len]Id = undefined;
+    for (tab_colors.all, &natives, &titles) |color, *native, *title| {
+        native.* = color.native();
+        title.* = str(color.title());
+    }
+    const arrays = o.cls("NSArray");
+    const row = origami_tab_color_row(tab, send(arrays, "arrayWithObjects:count:", Id, .{ &natives, natives.len }), send(arrays, "arrayWithObjects:count:", Id, .{ &titles, titles.len }));
+    defer o.release(row);
+    // The title is for assistive apps: the row draws its own.
+    const item = menuItem(menu, "Tab Color", null, "", 0, 0);
+    send(item, "setIdentifier:", void, .{str(tab_color_item)});
+    send(item, "setView:", void, .{row});
 }
 
 fn tabBarMenuWindow(item: Id) ?*Window {
@@ -147,6 +192,51 @@ pub fn toggleTrails(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     send(sender, "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
 }
 
+const SidebarOption = struct {
+    title: []const u8,
+    key: []const u8,
+    checked: bool,
+    enabled: bool = true,
+
+    fn update(self: SidebarOption, item: Id) void {
+        send(item, "setState:", void, .{@as(isize, @intFromBool(self.checked))});
+        send(item, "setEnabled:", void, .{self.enabled});
+    }
+};
+
+fn sidebarOptions(w: *Window) [3]SidebarOption {
+    return .{
+        .{ .title = "Back and Forward", .key = "tabs.navigationButtons", .checked = w.navigation_buttons },
+        .{ .title = "Address Bar", .key = "tabs.addressBar", .checked = w.address_bar },
+        .{ .title = "Reload Button", .key = "tabs.reloadButton", .checked = w.reload_button, .enabled = w.address_bar },
+    };
+}
+
+// The controls stand above vertical tabs and before horizontal ones, so the
+// bar's menu offers them in both.
+pub fn updateSidebarMenu(menu: Id, w: *Window) void {
+    const options = sidebarOptions(w);
+    const first = send(menu, "indexOfItemWithTitle:", isize, .{str(options[0].title)});
+    if (first < 0) separator(menu);
+    for (options, 0..) |option_, i| {
+        const index: isize = @intCast(i);
+        const item = if (first < 0) menuItem(menu, option_.title, "toggleSidebarControl:", "", 0, index) else send(menu, "itemAtIndex:", Id, .{first + index});
+        send(item, "setRepresentedObject:", void, .{w.store.window});
+        option_.update(item);
+    }
+}
+
+pub fn toggleSidebarControl(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = tabBarMenuWindow(sender) orelse return;
+    const options = sidebarOptions(w);
+    const index = send(sender, "tag", usize, .{});
+    if (index >= options.len or !options[index].enabled) return;
+    const patch = j.object();
+    j.set(patch, options[index].key, j.boolean(!options[index].checked));
+    internal_requests.patchSettings(w, patch) catch |err| report(err);
+    updateSidebarMenu(send(sender, "menu", Id, .{}), w);
+}
+
 fn contextHit(element: Id) Id {
     if (!send(element, "respondsToSelector:", bool, .{o.sel("hitTestResult")})) return null;
     return send(element, "hitTestResult", Id, .{});
@@ -156,6 +246,14 @@ fn contextLink(hit: Id) Id {
     if (send(hit, "respondsToSelector:", bool, .{o.sel("isContentEditable")}) and send(hit, "isContentEditable", bool, .{})) return null;
     if (!send(hit, "respondsToSelector:", bool, .{o.sel("absoluteLinkURL")})) return null;
     return send(hit, "absoluteLinkURL", Id, .{});
+}
+
+/// Whether the link menu of the page in `web` may open `url`. WebKit checks
+/// where a page may send the user only when the page follows a link itself. A
+/// local file is loaded with access to its whole folder, so only a page that
+/// is itself a local file may have one opened from its menu.
+fn opensLink(web: Id, url: Id) bool {
+    return !send(url, "isFileURL", bool, .{}) or send(send(web, "_committedURL", Id, .{}), "isFileURL", bool, .{});
 }
 
 fn addMediaURLItem(menu: Id, hit: Id) void {
@@ -203,9 +301,10 @@ pub fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, c
         const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &objects, objects.len });
         const tab = menuItem(menu, "Open Link in New Tab", "openLinkTab:", "", 0, 0);
         send(tab, "setRepresentedObject:", void, .{context});
-        send(tab, "setEnabled:", void, .{if (forWeb(web)) |found| !found.window.popup else false});
+        send(tab, "setEnabled:", void, .{opensLink(web, url) and if (forWeb(web)) |found| !found.window.popup else false});
         const window = menuItem(menu, "Open Link in New Window", "openLinkWindow:", "", 0, 0);
         send(window, "setRepresentedObject:", void, .{context});
+        send(window, "setEnabled:", void, .{opensLink(web, url)});
         addMediaURLItem(menu, hit);
         // WebKit owns extension actions and their hit-test context. Preserve
         // its proposed items (including extension submenus) on links as well.
@@ -266,8 +365,8 @@ pub fn copyMediaURL(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 pub fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const context = send(sender, "representedObject", Id, .{});
     const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    if (found.window.popup) return;
     const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
+    if (found.window.popup or !opensLink(found.tab.web, url)) return;
     _ = found.window.addLinkTab(found.tab.id, url, false) catch |e| {
         report(e);
         return;
@@ -278,11 +377,19 @@ pub fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 pub fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const context = send(sender, "representedObject", Id, .{});
     const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    _ = found.window.childWindowFrom(send(context, "objectAtIndex:", Id, .{@as(usize, 1)}), true, found.tab.visit) catch |e| report(e);
+    const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
+    if (!opensLink(found.tab.web, url)) return;
+    _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| report(e);
 }
 
 pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
     const action = send(item, "action", ?o.Sel, .{});
+    if (action == o.sel("toggleSidebarControl:")) {
+        const w = tabBarMenuWindow(item) orelse return false;
+        const options = sidebarOptions(w);
+        const index = send(item, "tag", usize, .{});
+        return index < options.len and options[index].enabled;
+    }
     if (action == o.sel("toggleVerticalTabs:") or action == o.sel("toggleTrails:") or action == o.sel("tabBarExtensions:")) {
         const w = tabBarMenuWindow(item) orelse return false;
         if (action == o.sel("toggleVerticalTabs:")) send(item, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
@@ -341,12 +448,12 @@ pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
 
 pub fn contextBack(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goBack", Id, .{});
+    if (forWeb(web)) |found| found.tab.direct(send(web, "goBack", Id, .{}));
 }
 
 pub fn contextForward(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goForward", Id, .{});
+    if (forWeb(web)) |found| found.tab.direct(send(web, "goForward", Id, .{}));
 }
 
 pub fn installMenu() void {

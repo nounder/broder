@@ -41,7 +41,7 @@ function wrap(doc, tag, text, depth) {
   inline(doc, node, text, depth + 1);
   return node;
 }
-function anchor(doc, href) {
+export function anchor(doc, href) {
   const node = element(doc, 'a');
   node.setAttribute('href', href);
   // Answers open sources beside the chat, without a referrer or opener.
@@ -54,8 +54,30 @@ function link(doc, href, depth, label) {
   if (label === undefined) node.textContent = href; else inline(doc, node, label, depth + 1);
   return node;
 }
-/** An image, opening full size beside the chat. One that fails to load becomes a link (see chat.js). */
+/**
+ * An image is offered, not loaded. Asking for it tells its server the address, and a page the
+ * agent read can have had that address written with words of the conversation in it. The offer
+ * names the site, and the chat page shows the image once the user asks for it (see chat.js).
+ */
 function image(doc, href, alt) {
+  const node = element(doc, 'button', 'image-offer');
+  node.setAttribute('type', 'button');
+  node.setAttribute('data-href', href);
+  node.setAttribute('data-alt', alt);
+  node.setAttribute('title', href);
+  const show = element(doc, 'span');
+  show.textContent = 'Show image';
+  const about = element(doc, 'span', 'about');
+  let site = '';
+  try { site = new URL(href).host; } catch { /* named by its address alone */ }
+  about.textContent = [alt, site].filter(Boolean).join(' · ');
+  node.append(show, about);
+  return node;
+}
+/** The image an offer stands for, opening full size beside the chat. One that fails to load becomes a link (see chat.js). */
+export function offeredImage(offer) {
+  const doc = offer.ownerDocument;
+  const { href, alt } = offer.dataset;
   const node = anchor(doc, href);
   node.className = 'image';
   const picture = element(doc, 'img');

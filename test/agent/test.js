@@ -5,7 +5,7 @@ import { test, assert } from '/test/harness.js';
 import { createBridge } from './bridge.js';
 import { createRpc } from '/res/agent/server/jsonrpc.js';
 import { createApi, events } from '/res/agent/ui/api.js';
-import { renderMarkdown } from '/res/agent/ui/markdown.js';
+import { offeredImage, renderMarkdown } from '/res/agent/ui/markdown.js';
 
 const randomUUID = () => crypto.randomUUID();
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -128,7 +128,9 @@ test('the realm names a harness and nothing else when it starts a process', asyn
     assert.match(params.cwd, /origami-agent-/);
     // Only the model and web search: the user's MCP servers and plugins stay out of it.
     assert.equal(params.config.web_search, 'live');
-    assert.equal(params.config['mcp_servers.fake-tools.enabled'], false);
+    // Every server by name, in one table: a dotted key could not name the second.
+    assert.deepEqual(params.config.mcp_servers, { 'fake-tools': { enabled: false }, 'odd.tools': { enabled: false } });
+    assert.deepEqual(Object.keys(params.config).filter(key => key.startsWith('mcp_servers.')), []);
     assert.equal(params.config['features.plugins'], false);
   }
 });
@@ -252,7 +254,8 @@ test('a chat is its saved thread: it reopens after a restart and continues', asy
   assert.equal(items.at(-1).text, '**Echo:** three');
   const [resumed] = second.sent('thread/resume');
   assert.equal(second.sent('thread/resume').length, 1);
-  assert.deepEqual([resumed.params.threadId, resumed.params.sandbox, resumed.params.approvalPolicy, resumed.params.config['mcp_servers.fake-tools.enabled']], [thread, 'read-only', 'never', false]);
+  assert.deepEqual([resumed.params.threadId, resumed.params.sandbox, resumed.params.approvalPolicy], [thread, 'read-only', 'never']);
+  assert.deepEqual(resumed.params.config.mcp_servers, { 'fake-tools': { enabled: false }, 'odd.tools': { enabled: false } });
   assert.equal(second.sent('turn/start')[0].params.threadId, thread);
 
   // Only conversations Origami started open here, not the user's other Codex threads.
@@ -425,6 +428,32 @@ test('failed turns and a crashed harness become error items, and the next messag
   assert.equal(bridge.sent('thread/resume').length, 1);
 });
 
+test('a Codex that cannot say which MCP servers it has answers nothing, and the next message asks a new one', async t => {
+  const bridge = fixture(t);
+  bridge.unreadable(true);
+  const id = randomUUID();
+  bridge.open(id, 'hello');
+  let { items, active } = transcript(await collect(bridge.request('GET', `/api/chats/${id}/stream`)));
+  assert.equal(active, false);
+  assert.deepEqual(items.map(item => [item.kind, item.text]), [
+    ['user', 'hello'],
+    ['error', 'Codex did not report its configuration, so its MCP servers could not be kept out of this chat: the fake configuration is unreadable'],
+  ]);
+  // No thread, so no turn, ran with the servers on; the process that could not be asked was stopped.
+  assert.deepEqual(bridge.sent().map(message => message.method).filter(method => /^(thread|turn)\//.test(method)), []);
+  assert.deepEqual(bridge.posted.filter(message => message.op === 'process.kill'), [{ op: 'process.kill', process: 1 }]);
+  // The same happens when a chat is only being shown, or a question is about to be asked.
+  bridge.warm();
+  await until(() => bridge.posted.filter(message => message.op === 'process.kill').length === 2, 'the second process to be stopped');
+  assert.equal(bridge.sent('thread/start').length, 0);
+  // Once the configuration can be read, the next message is answered by a new process.
+  bridge.unreadable(false);
+  ({ items } = transcript(await collect(bridge.request('POST', `/api/chats/${id}/messages`, { text: 'back again' }))));
+  assert.equal(items.at(-1).text, '**Echo:** back again');
+  assert.equal(spawns(bridge), 3);
+  assert.deepEqual(bridge.sent('thread/start')[0].params.config.mcp_servers, { 'fake-tools': { enabled: false }, 'odd.tools': { enabled: false } });
+});
+
 test('a missing harness reports why instead of hanging', async t => {
   const bridge = fixture(t, []);
   const id = randomUUID();
@@ -487,13 +516,20 @@ test('markdown links open safely and only for web addresses', () => {
     `<p>See <a href="https://example.com/path_(x)"${attributes}>https://example.com/path_(x)</a>. Then (<a href="https://example.org/a"${attributes}>https://example.org/a</a>), ok?</p>`);
   assert.equal(render('[run](javascript:alert(1)) [file](file:///etc/passwd) [data](data:text/html,x) [rel](/api/chats)'),
     '<p>run file data rel</p>');
-  // Images show over HTTPS, plain HTTP ones upgraded; anything else stays a link, or text.
-  const picture = (href, alt, src = href) => `<a href="${href}"${attributes} class="image"><img src="${src}" alt="${alt}" referrerpolicy="no-referrer"></a>`;
-  assert.equal(render('![chart](https://example.com/c.png)'), `<p>${picture('https://example.com/c.png', 'chart')}</p>`);
-  assert.equal(render('![a \\[b\\]](https://example.com/a.jpg "t") ![](https://example.com/b.webp)'),
-    `<p>${picture('https://example.com/a.jpg', 'a [b]')} ${picture('https://example.com/b.webp', '')}</p>`);
+  // An image is offered and nothing is asked of its site; other addresses stay text.
+  const offer = (href, alt, about) => `<button class="image-offer" type="button" data-href="${href}" data-alt="${alt}" title="${href}"><span>Show image</span><span class="about">${about}</span></button>`;
+  assert.equal(render('![chart](https://example.com/c.png)'), `<p>${offer('https://example.com/c.png', 'chart', 'chart · example.com')}</p>`);
+  assert.equal(render('![a \\[b\\]](https://example.com:8443/a.jpg?q=what+was+said "t") ![](https://example.com/b.webp)'),
+    `<p>${offer('https://example.com:8443/a.jpg?q=what+was+said', 'a [b]', 'a [b] · example.com:8443')} ${offer('https://example.com/b.webp', '', 'example.com')}</p>`);
   assert.equal(render('![plain](HTTP://example.com/c.png) ![js](javascript:alert(1)) ![data](data:image/png;base64,AAAA) !["x" onerror=y](https://e.com/a.png)'),
-    `<p>${picture('HTTP://example.com/c.png', 'plain', 'https://example.com/c.png')} js data ${picture('https://e.com/a.png', '&quot;x&quot; onerror=y')}</p>`);
+    `<p>${offer('HTTP://example.com/c.png', 'plain', 'plain · example.com')} js data ${offer('https://e.com/a.png', '&quot;x&quot; onerror=y', '&quot;x&quot; onerror=y · e.com')}</p>`);
+  const drawn = renderMarkdown('![chart](https://127.0.0.1:9/c.png) and ![plain](HTTP://127.0.0.1:9/d.png)', { document });
+  assert.equal(drawn[0].querySelectorAll('img').length, 0);
+  // Asked for, it shows over HTTPS, a plain HTTP address upgraded, and opens full size as a link does.
+  const picture = (href, alt, src = href) => `<a href="${href}"${attributes} class="image"><img src="${src}" alt="${alt}" referrerpolicy="no-referrer"></a>`;
+  const [first, second] = drawn[0].querySelectorAll('button.image-offer');
+  assert.equal(html([offeredImage(first)]), picture('https://127.0.0.1:9/c.png', 'chart'));
+  assert.equal(html([offeredImage(second)]), picture('HTTP://127.0.0.1:9/d.png', 'plain', 'https://127.0.0.1:9/d.png'));
   assert.equal(render('[**bold** label](https://example.com "title")'), `<p><a href="https://example.com"${attributes}><strong>bold</strong> label</a></p>`);
 });
 

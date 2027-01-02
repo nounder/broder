@@ -1,7 +1,7 @@
 // The chat page of an agent tab. It mirrors one server-side transcript: a
 // snapshot first, then `item`, `delta` and `state` events as the agent works.
 import { ApiError, createApi } from './api.js';
-import { renderMarkdown } from './markdown.js';
+import { anchor, offeredImage, renderMarkdown } from './markdown.js';
 
 const element = id => document.getElementById(id);
 const scroller = element('scroller');
@@ -56,25 +56,46 @@ function create(item) {
   return row;
 }
 
-// Images that would not load: shown as links from then on.
+// An answer's images load only once the user asks for them (see markdown.js). These are the
+// addresses asked for, and among them those that would not load: links from then on.
+const chosenImages = new Set();
 const brokenImages = new Set();
-function imageLink(image) {
-  const link = image.closest('a.image');
-  const replacement = node('a', '', image.alt || link.href);
-  for (const name of ['href', 'target', 'rel']) replacement.setAttribute(name, link.getAttribute(name));
-  link.replaceWith(replacement);
+const imageAddress = shown => shown.dataset.href ?? shown.getAttribute('href');
+/** Puts a link to an image in place of `shown`: its offer, or the image that would not load. */
+function imageLink(shown, alt) {
+  const link = anchor(document, imageAddress(shown));
+  link.textContent = alt || imageAddress(shown);
+  shown.replaceWith(link);
 }
 /**
  * Markdown is drawn afresh as it streams in. Images already on the page are
- * carried over into the new drawing, so they neither reload nor flicker.
+ * carried over into the new drawing, so they neither reload nor flicker, and
+ * so are offers, so that one being clicked or holding the focus stays.
  */
 function drawMarkdown(body, text, streaming) {
-  const shown = new Map();
-  for (const image of body.querySelectorAll('a.image')) if (!shown.has(image.href)) shown.set(image.href, image);
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const drawn = new Map();
+  for (const shown of body.querySelectorAll('button.image-offer, a.image')) if (!drawn.has(imageAddress(shown))) drawn.set(imageAddress(shown), shown);
   body.replaceChildren(...renderMarkdown(text, { streaming }));
-  for (const image of body.querySelectorAll('a.image')) {
-    if (brokenImages.has(image.querySelector('img').src)) imageLink(image.querySelector('img'));
-    else if (shown.has(image.href)) { image.replaceWith(shown.get(image.href)); shown.delete(image.href); }
+  for (const offer of body.querySelectorAll('button.image-offer')) {
+    const { href, alt } = offer.dataset;
+    const before = drawn.get(href);
+    drawn.delete(href);
+    if (brokenImages.has(href)) imageLink(offer, alt);
+    else if (chosenImages.has(href)) offer.replaceWith(before?.matches('a.image') ? before : offeredImage(offer));
+    else if (before?.matches('button') && before.dataset.alt === alt) offer.replaceWith(before);
+  }
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
+}
+/** The user asked for an image: it loads, here and wherever else the chat shows that address. */
+function showImage(offer) {
+  const { href } = offer.dataset;
+  chosenImages.add(href);
+  for (const other of thread.querySelectorAll('button.image-offer')) {
+    if (other.dataset.href !== href) continue;
+    const picture = offeredImage(other);
+    other.replaceWith(picture);
+    if (other === offer) picture.focus({ preventScroll: true });
   }
 }
 
@@ -301,9 +322,10 @@ latest.addEventListener('click', () => {
 });
 // Load errors do not bubble: catch them on the way down.
 thread.addEventListener('error', event => {
-  if (event.target.tagName !== 'IMG' || !event.target.closest('a.image')) return;
-  brokenImages.add(event.target.src);
-  imageLink(event.target);
+  const shown = event.target.tagName === 'IMG' && event.target.closest('a.image');
+  if (!shown) return;
+  brokenImages.add(imageAddress(shown));
+  imageLink(shown, event.target.alt);
 }, true);
 // WebKit draws an image without a size of its own, such as an SVG with only a
 // viewBox, zero wide inside the shrink-wrapped link: give it its natural width.
@@ -312,6 +334,12 @@ thread.addEventListener('load', event => {
   if (image.tagName === 'IMG' && image.closest('a.image') && !image.offsetWidth && image.naturalWidth) image.width = image.naturalWidth;
 }, true);
 thread.addEventListener('click', async event => {
+  const offer = event.target.closest?.('.image-offer');
+  if (offer) {
+    // An image that is itself a link's label is shown, not followed.
+    event.preventDefault();
+    return showImage(offer);
+  }
   const button = event.target.closest?.('.copy');
   if (!button) return;
   const code = button.closest('.code')?.querySelector('pre')?.textContent ?? '';

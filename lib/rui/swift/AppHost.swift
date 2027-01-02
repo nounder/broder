@@ -10,6 +10,9 @@ final class RuiHostingView: NSHostingView<ReactiveRootView> {
         self.store = store
         super.init(rootView: ReactiveRootView(store: store))
         self.sizingOptions = []
+        // The embedding window has already placed this view inside its chrome.
+        // A second title bar inset leaves an unpainted strip above the content.
+        self.safeAreaRegions = []
     }
 
     @available(*, unavailable)

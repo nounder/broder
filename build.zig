@@ -13,12 +13,16 @@ pub fn build(b: *std.Build) void {
         .sdk = sdk,
     }).module("rui");
 
-    const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, "src/main.zig") });
+    const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, .bundle) });
     app.root_module.strip = strip;
     const bundle = addBundle(b, app);
     b.getInstallStep().dependOn(&bundle.install.step);
     b.step("bundle", "Build the cached signed Origami.app artifact without installing").dependOn(&bundle.sign.step);
-    const executable = b.addInstallArtifact(app, .{});
+
+    // Only the standalone executable needs its own copy of the full-size artwork.
+    const standalone = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, .standalone) });
+    standalone.root_module.strip = strip;
+    const executable = b.addInstallArtifact(standalone, .{});
     b.step("exe", "Build just the executable in zig-out/bin").dependOn(&executable.step);
 
     // Everything the tests need besides Origami itself is one program, test/fixture.zig.
@@ -37,7 +41,7 @@ pub fn build(b: *std.Build) void {
     const tab_snapshots = b.option([]const u8, "tab-snapshots", "Directory for native fitting, insertion, and loading tab PNGs in light and dark appearances");
 
     const tests = b.addTest(.{
-        .root_module = nativeModule(b, target, optimize, sdk, rui_module, "src/tests.zig"),
+        .root_module = nativeModule(b, target, optimize, sdk, rui_module, .tests),
         .test_runner = test_runner,
     });
     tests.root_module.addOptions("test_fixture", fixture_options);
@@ -164,7 +168,7 @@ fn addNativeTestRun(b: *std.Build, tests: *std.Build.Step.Compile, opts: NativeT
         run.removeEnvironmentVariable("ORIGAMI_UPDATE_TAB_SNAPSHOTS");
         // Baseline-only edits must invalidate Zig's cached native test result.
         for ([_][]const u8{ "dark", "light" }) |appearance| {
-            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost", "trails", "trails-hover", "trails-folded" }) |name| {
+            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost", "trails", "trails-hover", "trails-folded", "trail-colors", "tab-colors" }) |name| {
                 run.addFileInput(b.path(b.fmt("test/snapshots/tabs/{s}-{s}.png", .{ appearance, name })));
             }
         }
@@ -249,9 +253,13 @@ fn nativeModule(
     optimize: std.builtin.Optimize,
     sdk: []const u8,
     rui_module: *std.Build.Module,
-    source: []const u8,
+    kind: enum { bundle, standalone, tests },
 ) *std.Build.Module {
+    const source = if (kind == .tests) "src/tests.zig" else "src/main.zig";
     const m = b.createModule(.{ .root_source_file = b.path(source), .target = target, .optimize = optimize, .link_libc = true });
+    const options = b.addOptions();
+    options.addOption(bool, "bundle_icons", kind == .bundle);
+    m.addOptions("build_options", options);
     m.addImport("rui", rui_module);
     m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
     m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
@@ -273,6 +281,7 @@ fn nativeModule(
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("res/internal/assets.zig") });
+    m.addAnonymousImport("app_icons", .{ .root_source_file = b.path("res/app_icons.zig") });
     m.addAnonymousImport("agent_assets", .{ .root_source_file = b.path("res/agent/assets.zig") });
     m.addCSourceFile(.{ .file = b.path("src/agent_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extensions_runtime.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -288,6 +297,7 @@ fn nativeModule(
     m.addCSourceFile(.{ .file = b.path("src/web_zoom.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/web_transient_ui.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/tab_drag.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/tab_color.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/sidebar_cut.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/ui_callbacks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/appearance_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -336,6 +346,11 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(app.getEmittedBin(), "Contents/MacOS/Origami");
     _ = files.addCopyFile(b.path("res/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("res/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
+    for (std.enums.values(@import("res/app_icons.zig").Icon)) |icon| {
+        if (icon == .classic) continue;
+        const name = @tagName(icon);
+        _ = files.addCopyFile(b.path(b.fmt("res/icons/{s}.webp", .{name})), b.fmt("Contents/Resources/AppIcons/{s}.webp", .{name}));
+    }
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
     for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "bookmarks/index.html", "bookmarks/page.js", "shared/client.js", "shared/style.css" }) |asset| {
         _ = files.addCopyFile(b.path(b.fmt("res/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));

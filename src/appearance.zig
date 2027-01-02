@@ -1,4 +1,4 @@
-//! Window chrome appearance: optional frosted glass, a gradient
+//! App icon and window appearance: optional frosted glass, a gradient
 //! tint with film grain, and the frame around web content. Values are
 //! application-wide settings stored as canonical text under `appearance.*`.
 //! This file is Foundation-free except for the snapshot/parse helpers.
@@ -8,6 +8,7 @@ const j = @import("internal_json.zig");
 const sql = @import("database.zig");
 const Id = o.Id;
 
+pub const AppIcon = @import("app_icons").Icon;
 pub const Glass = enum { regular, clear, none };
 pub const Border = enum { none, subtle, gradient };
 pub const Corners = enum { concentric, window, custom };
@@ -27,6 +28,7 @@ pub const Color = struct {
 };
 
 pub const Look = struct {
+    app_icon: AppIcon = .classic,
     glass: Glass = .regular,
     /// Opacity of the desktop blur when window glass is enabled.
     frost: f64 = 1,
@@ -60,12 +62,14 @@ pub const Look = struct {
 
 const Kind = union(enum) {
     number: struct { min: f64, max: f64, step: f64 },
+    app_icon,
     glass,
     border,
     corners,
     color,
 };
 pub const Key = enum {
+    appIcon,
     glass,
     frost,
     tint,
@@ -86,6 +90,7 @@ pub const Key = enum {
     fn kind(self: Key) Kind {
         const unit: Kind = .{ .number = .{ .min = 0, .max = 1, .step = 0.01 } };
         return switch (self) {
+            .appIcon => .app_icon,
             .glass => .glass,
             .frameBorder => .border,
             .frameCorners => .corners,
@@ -98,6 +103,7 @@ pub const Key = enum {
     }
     fn field(comptime self: Key) []const u8 {
         return switch (self) {
+            .appIcon => "app_icon",
             .glass => "glass",
             .frost => "frost",
             .tint => "tint",
@@ -137,6 +143,7 @@ pub const Text = struct {
 /// Validates a typed value and produces its canonical stored text.
 pub fn canonical(k: Key, text: []const u8) !Text {
     switch (k.kind()) {
+        .app_icon => _ = std.meta.stringToEnum(AppIcon, text) orelse return error.InvalidParameters,
         .glass => _ = std.meta.stringToEnum(Glass, text) orelse return error.InvalidParameters,
         .border => _ = std.meta.stringToEnum(Border, text) orelse return error.InvalidParameters,
         .corners => _ = std.meta.stringToEnum(Corners, text) orelse return error.InvalidParameters,
@@ -179,6 +186,7 @@ pub fn parse(k: Key, value: Id) !?Text {
 fn assign(look: *Look, comptime k: Key, text: []const u8) void {
     const ptr = &@field(look, k.field());
     switch (comptime k.kind()) {
+        .app_icon => ptr.* = std.meta.stringToEnum(AppIcon, text) orelse return,
         .glass => ptr.* = std.meta.stringToEnum(Glass, text) orelse return,
         .border => ptr.* = std.meta.stringToEnum(Border, text) orelse return,
         .corners => ptr.* = std.meta.stringToEnum(Corners, text) orelse return,
@@ -206,7 +214,7 @@ pub fn snapshot(values: Id, look: Look) void {
         const name = comptime k.settingName();
         const current = @field(look, k.field());
         switch (comptime k.kind()) {
-            .glass, .border, .corners => j.set(values, name, o.string(@tagName(current))),
+            .app_icon, .glass, .border, .corners => j.set(values, name, o.string(@tagName(current))),
             .number => j.set(values, name, j.number(current)),
             .color => if (current) |c| {
                 var buffer: [7]u8 = undefined;
@@ -238,12 +246,14 @@ test "settings mutations appearance values canonicalize and reject out of range"
 test "settings mutations appearance load falls back to defaults for corrupt values" {
     const db = try sql.Database.openEphemeral();
     defer db.deinit();
+    try db.setSetting("appearance.appIcon", "unknown");
     try db.setSetting("appearance.glass", "clear");
     try db.setSetting("appearance.frost", "0.5");
     try db.setSetting("appearance.framePadding", "999");
     try db.setSetting("appearance.frameBorder", "bogus");
     try db.setSetting("appearance.tint", "#112233");
     const look = load(db);
+    try std.testing.expectEqual(AppIcon.classic, look.app_icon);
     try std.testing.expectEqual(Glass.clear, look.glass);
     try std.testing.expectEqual(@as(f64, 0.5), look.frost);
     try std.testing.expectEqual(@as(f64, 20), look.frame_padding);

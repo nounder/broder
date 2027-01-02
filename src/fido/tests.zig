@@ -69,6 +69,10 @@ test "FIDO CBOR rejects ambiguity, truncation, unbounded and invalid input" {
     for (0..qr.len) |len| {
         if (cbor.decode(a, qr[0..len])) |_| return error.ExpectedRejection else |_| {}
     }
+    // A map or an array as a key, while the same values are fine as what a key names.
+    try std.testing.expectError(error.CompoundCBORKey, cbor.decode(a, &.{ 0xa1, 0xa1, 0x01, 0x02, 0x03 }));
+    try std.testing.expectError(error.CompoundCBORKey, cbor.decode(a, &.{ 0xa1, 0x81, 0x01, 0x03 }));
+    try std.testing.expect((try cbor.decode(a, &.{ 0xa2, 0x03, 0xa1, 0x01, 0x02, 0x61, 'k', 0x81, 0x01 })).field("k").contains(V.int(1)));
 }
 
 const Request = @import("request.zig").Request;

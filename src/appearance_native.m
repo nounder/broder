@@ -8,6 +8,58 @@ static NSString *const BRTintLayer = @"OrigamiTint";
 static NSString *const BRRimLayer = @"OrigamiRim";
 static NSString *const BRShadowLayer = @"OrigamiShadow";
 
+// The words and glyph of a warning in the chrome: an orange that stays
+// readable as text on the window in both appearances.
+NSColor *origami_appearance_warning_color(void) {
+    static NSColor *color;
+    if (!color) color = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
+        return dark ? [NSColor colorWithSRGBRed:1 green:0.655 blue:0.2 alpha:1] : [NSColor colorWithSRGBRed:0.706 green:0.325 blue:0.035 alpha:1];
+    }];
+    return color;
+}
+
+// The neutral square behind a hovered control of the bar: Back, Forward,
+// Reload, and New Tab beside horizontal tabs. Drawn, not a layer color, so it
+// follows changes to macOS appearance. Clicks pass through to the button.
+@interface OrigamiHoverSquare : NSView
+@end
+@implementation OrigamiHoverSquare
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirty {
+    [[NSColor.labelColor colorWithAlphaComponent:0.10] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7 yRadius:7] fill];
+}
+@end
+
+// Draw with the window's current colors so the address field follows changes
+// to macOS appearance and lets the sidebar's tint show through.
+@interface OrigamiSidebarAddress : NSView
+// The page came without encryption: the field itself says so, even when it is
+// too narrow for the words.
+@property (nonatomic) BOOL warned;
+@end
+@implementation OrigamiSidebarAddress
+- (BOOL)isFlipped { return YES; }
+- (void)setWarned:(BOOL)warned {
+    if (_warned == warned) return;
+    _warned = warned;
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    // The corners follow the height: the field is lower beside horizontal tabs.
+    CGFloat radius = MIN(11, floor(self.bounds.size.height / 3)), line = self.warned ? 1 : 0.5;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, line / 2, line / 2) xRadius:radius yRadius:radius];
+    NSColor *color = self.warned ? NSColor.systemOrangeColor : NSColor.labelColor;
+    [[color colorWithAlphaComponent:self.warned ? 0.12 : 0.065] setFill];
+    [path fill];
+    [[color colorWithAlphaComponent:self.warned ? 0.55 : 0.12] setStroke];
+    path.lineWidth = line;
+    [path stroke];
+}
+@end
+
 // Assigning windowBackgroundColor itself makes AppKit install a full-window
 // NSVisualEffectView. Resolve its solid color for the current appearance.
 NSColor *origami_appearance_window_color(void) {

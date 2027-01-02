@@ -182,6 +182,9 @@ const Reader = struct {
                 const values = try r.a.alloc(Entry, count);
                 for (values, 0..) |*v, i| {
                     v.key = try r.read(depth + 1);
+                    // CTAP keys are numbers and text. A map or an array here would be
+                    // compared entry by entry with every key before it.
+                    if (v.key == .map or v.key == .array) return error.CompoundCBORKey;
                     for (values[0..i]) |previous| if (equal(v.key, previous.key)) return error.DuplicateCBORKey;
                     v.value = try r.read(depth + 1);
                 }
